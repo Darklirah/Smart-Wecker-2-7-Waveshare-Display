@@ -1,0 +1,1397 @@
+# Smart-Wecker (Waveshare ESP32-S3-Touch-LCD-2.8 Variante) – ESPHome-Hauptkonfiguration
+# Board: Waveshare ESP32-S3-Touch-LCD-2.8 (V1, ST7789-Display, CST328-Touch)
+# Details/Quellen: siehe Docs/hardware-specs.md und Docs/quellen.md
+#
+# HERKUNFT DIESER DATEI: 1:1 portierte Weck-Logik aus dem Schwester-Projekt
+# Smart-Wecker-Waveshare/Smart-Wecker-Waveshare_MQTT.yaml (Waveshare ESP32-S3-Touch-LCD-7,
+# 800x480, RGB-Parallel-Display). ALLE LVGL-Widget-IDs wurden absichtlich unverändert
+# übernommen (clock_time_label, master_switch_widget, checkbox_mon..sun, roller_*, ...) --
+# dadurch konnten globals:/number:/datetime:/switch:/script:/time:/interval:-Abschnitte
+# WORTWOERTLICH unveraendert kopiert werden. Neu geschrieben wurden NUR: die
+# Hardware-Sektion (i2c/touchscreen/spi/display/output/light, komplett anderes Board ohne
+# CH422G-IO-Expander) und das lvgl: pages:-Layout (neue Koordinaten fuer 320x240 statt
+# 800x480, siehe Kommentare dort).
+#
+# WICHTIGSTER UNTERSCHIED ZUM SCHWESTER-PROJEKT: dieses Board hat KEINEN CH422G-IO-Expander --
+# alle Signale (Backlight, Display-Reset, Touch) haengen an regulaeren ESP32-S3-GPIOs. Das
+# Backlight ist ausserdem PWM-dimmbar (nicht nur Ein/Aus wie beim 7"-Board), siehe
+# Docs/hardware-specs.md.
+#
+# AUFLOESUNG/ORIENTIERUNG: das Panel ist physisch 240 (breit) x 320 (hoch) -- wird hier per
+# `rotation: 90` als Querformat 320x240 genutzt (Nutzerentscheidung 16.09.2026), analog zum
+# breiten Layout des 7"-Weckers. Falls das Bild auf dem Kopf steht: rotation: 90 -> 270 testen.
+#
+# UNGETESTETE ANNAHMEN (Erstversuch, siehe Docs/hardware-specs.md fuer Details und
+# Gegenmassnahmen): Touch-Pinbelegung (Waveshare-Wiki widerspricht der ESPHome-eigenen
+# Beispielkonfiguration fuer dieses Board), invert_colors/color_order des Displays, exakte
+# Pixel-Koordinaten des LVGL-Layouts, PWM-Backlight auf GPIO5, PSRAM-Geschwindigkeit ohne
+# explizite Angabe (Vorsichtsmassnahme wegen eines frueheren MSPI-Timing-Bootabsturzes auf
+# dem Schwester-Board, siehe Memory "esphome-psram-mspi-timing-crash"). Diese Datei wurde
+# NICHT kompiliert/geflasht -- wie beim Schwester-Projekt ueblich, testet der Nutzer selbst
+# ueber die Home-Assistant-ESPHome-Device-Builder-Integration und meldet das Ergebnis zurueck.
+#
+# UNVERAENDERT AUS DEM SCHWESTER-PROJEKT UEBERNOMMENE HINWEISE (gelten hier genauso):
+#
+# WECK-LOGIK: JEDE direkte Rueckkopplung "Entity aendert sich -> LVGL-Widget wird automatisch
+# aktualisiert" WAEHREND DES BOOT-RESTORES (bevor LVGL initialisiert ist) fuehrt zu Abstuerzen.
+# Die on_turn_on/on_turn_off-Handler der Schalter UND der Weckzeit-on_value-Handler (Roller)
+# duerfen ein lvgl.*.update ausloesen, aber NUR wenn das globale `ui_ready`-Flag bereits `true`
+# ist (wird erst 2s NACH on_boot gesetzt). Ein zusaetzliches `roller_driven_update`-Flag
+# verhindert, dass ein Roller sich waehrend des eigenen Scrollens selbst ueberschreibt. Details:
+# ../Smart-Wecker-Waveshare/Docs/ESPHome-Lessons-Learned.md / Memory
+# "esphome-number-lvgl-roller-setup-race".
+#
+# PERSISTENZ: `preferences: flash_write_interval: 0s` weiter unten schreibt Aenderungen an
+# Weckzeit/Wochentagen sofort auf Flash statt (Standard) bis zu 1 Minute zu sammeln --
+# ohne dies ging ein kurz vor einem Neustart geaenderter Wert zuverlaessig verloren. Siehe
+# Memory "esphome-flash-write-interval-delayed-persistence".
+#
+# STAND (16.09.2026, portiert, NICHT am Geraet getestet):
+#   - Uhrzeit (grosse Anzeige) + Datum, blinkendes "Synchronisiere Zeit" bis zum ersten Sync,
+#     NTP-Status-Punkt, Statuszeile unten ("Wecker: HH:MM - Wochentage")
+#   - Aussen-/Zimmertemperatur oben (per MQTT, Quelle frei aus Home Assistant waehlbar,
+#     Schalter zum Ausblenden bei fehlendem Wert) -- identische MQTT-Topics wie beim
+#     7"-Wecker, beide Geraete koennen dieselben retained Topics parallel abonnieren
+#   - Einstellungsseite: Stunden-Roller + zwei Minuten-Ziffern-Roller (Zehner/Einer,
+#     Endlos-Scroll), Hauptschalter mit dynamischem "Wecker aktiv/inaktiv"-Label,
+#     7 Wochentag-Checkboxen -- ALLE live synchronisiert bei Fernaenderung (z.B. ueber
+#     Home Assistant), ohne die Einstellungsseite verlassen/neu oeffnen zu muessen
+#   - "OK"-Taste quittiert mit kurzem Aufblitzen der eingestellten Zeit, "Zurück"-Taste
+#     -- beide kehren zur Uhr zurueck
+#   - Native Home-Assistant-Entitaet "Weckzeit" (datetime/time) fuer komfortable
+#     Fernbedienung, bidirektional mit den (in HA verborgenen, internal:true) Rollern
+#     synchron gehalten; alarm_hour/alarm_minute + alle Wochentage + die Weckzeit-
+#     Entitaet selbst sind persistent (ueberleben Neustarts, sofort geschrieben)
+#   - Alarm: rein visuell (kein Ton auf diesem Board genutzt, obwohl technisch vorhanden --
+#     siehe Docs/hardware-specs.md) -- Hintergrund UND ein grosses rotes "ALARM"-Label
+#     blinken abwechselnd; SNOOZE (9 Min) und STOP als grosse, nebeneinander liegende
+#     Touchflaechen (130x140), damit "ALARM" oben nicht ueberlappt
+#   - Schrift: glyphsets: GF_Latin_Core (statt Standard GF_Latin_Kernel) fuer deutsche
+#     Umlaute/ß -- unkritisch auf diesem Board, da 16MB Flash (kein Flash-Budget-Problem
+#     wie beim 4MB-CrowPanel, siehe Memory "esphome-font-glyphsets-flash-size-budget")
+
+esphome:
+  name: smart-wecker-lcd28
+  friendly_name: Smart-Wecker-LCD-2.8
+  platformio_options:
+    board_upload.maximum_ram_size: 524288
+  on_boot:
+    priority: -100
+    then:
+      - datetime.time.set:
+          id: alarm_time_ha
+          time: !lambda |-
+            return {.second = 0, .minute = (int) id(alarm_minute).state,
+                .hour = (int) id(alarm_hour).state};
+      - script.execute: update_temp_label_script
+      - delay: 2s
+      - globals.set:
+          id: ui_ready
+          value: "true"
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    advanced:
+      loop_task_stack_size: 24576
+
+# mode: octal -- entspricht dem verbauten 8MB-Octal-PSRAM-Chip (ESP32-S3R8). BEWUSST OHNE
+# explizite `speed:`-Angabe: auf dem Schwester-Board (Waveshare-7") fuehrte eine zu hoch
+# gewaehlte PSRAM-Geschwindigkeit zu einem Boot-Absturz ("MSPI Timing: flash model not
+# verified", siehe Memory "esphome-psram-mspi-timing-crash"). Falls diese exakte
+# Absturzmeldung beim ersten Flashen auftritt: `speed: 40MHz` ergaenzen.
+psram:
+  mode: octal
+
+preferences:
+  flash_write_interval: 0s
+
+logger:
+
+ota:
+  - platform: esphome
+    password: !secret OTA_Secret
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Wie beim Schwester-Projekt vorsorglich deaktiviert -- verhindert periodische
+  # WLAN-Modem-Sleep-Aufweckphasen, die dort als moeglicher Beitrag zu Anzeige-Zucken
+  # identifiziert wurden (siehe Memory "esphome-rgb-panel-pclk-frequency-minimum", auch
+  # wenn die eigentliche Ursache dort letztlich das Netzteil war -- diese Einstellung ist
+  # dennoch unschaedlich und wird als guenstige Vorsichtsmassnahme beibehalten).
+  power_save_mode: none
+  ap:
+    ssid: "Smart-Wecker-LCD-2.8 Fallback"
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+captive_portal:
+
+# Identische Topics wie beim Waveshare-7"-Wecker -- dieselbe HA-Automatisierung
+# (automation.smart_wecker_waveshare_temperaturen_an_mqtt_weiterleiten) veroeffentlicht
+# bereits retained auf diese Topics, beide Geraete koennen unabhaengig voneinander
+# abonnieren, keine Kollision.
+mqtt:
+  broker: !secret MQTT-Broker
+  port: 1883
+  username: !secret MQTT-user
+  password: !secret MQTT-Passwort
+  discovery: false
+
+sensor:
+  - platform: mqtt_subscribe
+    name: "Außentemperatur (MQTT)"
+    id: outside_temp_mqtt
+    topic: "smartwecker/aussentemperatur"
+    internal: true
+    on_value:
+      then:
+        - script.execute: update_temp_label_script
+  - platform: mqtt_subscribe
+    name: "Zimmertemperatur (MQTT)"
+    id: room_temp_mqtt
+    topic: "smartwecker/zimmertemperatur"
+    internal: true
+    on_value:
+      then:
+        - script.execute: update_temp_label_script
+
+# ---------------------------------------------------------------------------
+# DISPLAY, TOUCH, BACKLIGHT -- komplett neu fuer dieses Board (siehe Docs/hardware-specs.md
+# fuer die Herkunft jeder Pin-Angabe und die dokumentierten offenen Fragen/Annahmen).
+# KEIN CH422G-IO-Expander -- alle Pins sind reguläre ESP32-S3-GPIOs.
+# ---------------------------------------------------------------------------
+
+# Eigener, dedizierter I2C-Bus NUR fuer den Touch-Controller (TP_SDA/TP_SCL) -- NICHT
+# identisch mit dem externen 12-Pin-Header-I2C-Bus (GPIO10/11, dort haengen IMU/RTC, hier
+# ungenutzt). Siehe Docs/hardware-specs.md, Abschnitt "Diskrepanz-Hinweis".
+i2c:
+  id: bus_touch
+  sda: GPIO1
+  scl: GPIO3
+  scan: true
+
+touchscreen:
+  platform: cst328
+  id: waveshare_touch
+  i2c_id: bus_touch
+  display: waveshare_display
+  interrupt_pin: GPIO4
+  # reset_pin (TP_RST = GPIO2) wird BEWUSST NICHT gesetzt -- bekannter ESPHome-Bug: der
+  # CST328-Treiber startet den Touch-Chip nicht, wenn reset_pin konfiguriert ist. Siehe
+  # Docs/hardware-specs.md.
+  transform:
+    swap_xy: false
+    mirror_x: false
+    mirror_y: false
+
+# Reines 4-Draht-SPI (write-only, MISO am LCD ist NC) fuer das Display.
+spi:
+  clk_pin: GPIO40
+  mosi_pin: GPIO45
+
+display:
+  - platform: mipi_spi
+    model: ST7789V
+    id: waveshare_display
+    cs_pin: GPIO42
+    dc_pin: GPIO41
+    reset_pin: GPIO39
+    # rotation NICHT hier setzen -- bei Verwendung von LVGL ist die Rotation in der
+    # lvgl:-Sektion zu konfigurieren (siehe dort), sonst inkompatibel/ignoriert.
+    color_order: rgb
+    invert_colors: true
+
+output:
+  - platform: ledc
+    id: lcdbacklight_output
+    pin: GPIO5
+    frequency: 2000Hz
+
+# Anders als beim 7"-Board (dort nur Ein/Aus ueber CH422G) ist das Backlight hier an einem
+# regulaeren GPIO und damit per PWM dimmbar -- monochromatic statt binary.
+light:
+  - platform: monochromatic
+    output: lcdbacklight_output
+    id: lcdbacklight
+    name: "LCD Backlight"
+    restore_mode: ALWAYS_ON
+
+interval:
+  - interval: 500ms
+    then:
+      - if:
+          condition:
+            lambda: "return !id(time_synced);"
+          then:
+            - lambda: "id(sync_blink_state) = !id(sync_blink_state);"
+            - if:
+                condition:
+                  lambda: "return id(sync_blink_state);"
+                then:
+                  - lvgl.widget.show: sync_status_label
+                else:
+                  - lvgl.widget.hide: sync_status_label
+
+time:
+  - platform: homeassistant
+    id: current_time
+    timezone: Europe/Berlin
+    update_interval: 1h
+    on_time_sync:
+      then:
+        - lambda: "id(time_synced) = true;"
+        - lvgl.widget.hide: sync_status_label
+        - lvgl.widget.update:
+            id: ntp_status_dot
+            bg_color: 0x4CAF50
+        - script.execute: clock_update_script
+    on_time:
+      - seconds: 0
+        then:
+          - script.execute: clock_update_script
+          - script.execute: alarm_check_script
+
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Berlin
+    update_interval: 1h
+    on_time_sync:
+      then:
+        - lambda: "id(time_synced) = true;"
+        - lvgl.widget.hide: sync_status_label
+        - lvgl.widget.update:
+            id: ntp_status_dot
+            bg_color: 0x4CAF50
+        - script.execute: clock_update_script
+
+script:
+  - id: clock_update_script
+    then:
+      - lvgl.label.update:
+          id: clock_time_label
+          text: !lambda |-
+            auto now = id(current_time).now();
+            static char buf[6];
+            snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.minute);
+            return buf;
+      - lvgl.label.update:
+          id: clock_date_label
+          text: !lambda |-
+            auto now = id(current_time).now();
+            if (!now.is_valid()) return "";
+            static const char * const day_names[] = {"Sonntag", "Montag", "Dienstag",
+                "Mittwoch", "Donnerstag", "Freitag", "Samstag"};
+            static const char * const month_names[] = {"Januar", "Februar", "März", "April",
+                "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"};
+            static char buf[40];
+            snprintf(buf, sizeof(buf), "%s, %d. %s", day_names[now.day_of_week - 1],
+                now.day_of_month, month_names[now.month - 1]);
+            return buf;
+      - lvgl.label.update:
+          id: alarm_summary_label
+          text: !lambda |-
+            static char buf[64];
+            if (!id(alarm_master_switch).state) {
+              snprintf(buf, sizeof(buf), "Wecker: aus");
+              return buf;
+            }
+            char days[32] = "";
+            if (id(alarm_mon).state) strcat(days, "Mo ");
+            if (id(alarm_tue).state) strcat(days, "Di ");
+            if (id(alarm_wed).state) strcat(days, "Mi ");
+            if (id(alarm_thu).state) strcat(days, "Do ");
+            if (id(alarm_fri).state) strcat(days, "Fr ");
+            if (id(alarm_sat).state) strcat(days, "Sa ");
+            if (id(alarm_sun).state) strcat(days, "So ");
+            if (strlen(days) == 0) {
+              snprintf(buf, sizeof(buf), "Wecker: %02d:%02d (kein Tag aktiv)",
+                  (int) id(alarm_hour).state, (int) id(alarm_minute).state);
+            } else {
+              snprintf(buf, sizeof(buf), "Wecker: %02d:%02d - %s",
+                  (int) id(alarm_hour).state, (int) id(alarm_minute).state, days);
+            }
+            return buf;
+
+  - id: update_temp_label_script
+    then:
+      - lvgl.label.update:
+          id: outside_room_temp_label
+          text: !lambda |-
+            bool have_outside = id(outside_temp_mqtt).has_state();
+            bool have_room = id(room_temp_mqtt).has_state();
+            bool hide_missing = id(temp_hide_switch).state;
+            char outside_part[24] = "";
+            char room_part[24] = "";
+            if (have_outside) {
+              snprintf(outside_part, sizeof(outside_part), "Außen: %.1f°C", id(outside_temp_mqtt).state);
+            } else if (!hide_missing) {
+              snprintf(outside_part, sizeof(outside_part), "Außen: n/v");
+            }
+            if (have_room) {
+              snprintf(room_part, sizeof(room_part), "Zimmer: %.1f°C", id(room_temp_mqtt).state);
+            } else if (!hide_missing) {
+              snprintf(room_part, sizeof(room_part), "Zimmer: n/v");
+            }
+            static char buf[64];
+            if (strlen(outside_part) == 0 && strlen(room_part) == 0) {
+              buf[0] = '\0';
+            } else if (strlen(outside_part) == 0) {
+              snprintf(buf, sizeof(buf), "%s", room_part);
+            } else if (strlen(room_part) == 0) {
+              snprintf(buf, sizeof(buf), "%s", outside_part);
+            } else {
+              snprintf(buf, sizeof(buf), "%s     %s", outside_part, room_part);
+            }
+            return buf;
+      - if:
+          condition:
+            lambda: |-
+              bool have_outside = id(outside_temp_mqtt).has_state();
+              bool have_room = id(room_temp_mqtt).has_state();
+              return (!have_outside && !have_room && id(temp_hide_switch).state);
+          then:
+            - lvgl.widget.hide: outside_room_temp_label
+          else:
+            - lvgl.widget.show: outside_room_temp_label
+
+  - id: update_master_switch_label_script
+    then:
+      - if:
+          condition:
+            lambda: "return id(alarm_master_switch).state;"
+          then:
+            - lvgl.label.update:
+                id: master_switch_label
+                text: "Wecker aktiv"
+                text_color: 0x4CAF50
+          else:
+            - lvgl.label.update:
+                id: master_switch_label
+                text: "Wecker inaktiv"
+                text_color: 0x888888
+
+  - id: live_sync_switches_script
+    then:
+      - lvgl.widget.update:
+          id: master_switch_widget
+          state:
+            checked: !lambda "return id(alarm_master_switch).state;"
+      - script.execute: update_master_switch_label_script
+      - lvgl.widget.update:
+          id: checkbox_mon
+          state:
+            checked: !lambda "return id(alarm_mon).state;"
+      - lvgl.widget.update:
+          id: checkbox_tue
+          state:
+            checked: !lambda "return id(alarm_tue).state;"
+      - lvgl.widget.update:
+          id: checkbox_wed
+          state:
+            checked: !lambda "return id(alarm_wed).state;"
+      - lvgl.widget.update:
+          id: checkbox_thu
+          state:
+            checked: !lambda "return id(alarm_thu).state;"
+      - lvgl.widget.update:
+          id: checkbox_fri
+          state:
+            checked: !lambda "return id(alarm_fri).state;"
+      - lvgl.widget.update:
+          id: checkbox_sat
+          state:
+            checked: !lambda "return id(alarm_sat).state;"
+      - lvgl.widget.update:
+          id: checkbox_sun
+          state:
+            checked: !lambda "return id(alarm_sun).state;"
+
+  - id: alarm_check_script
+    then:
+      - lambda: |-
+          if (!id(alarm_master_switch).state) return;
+          auto t = id(current_time).now();
+          if (!t.is_valid()) return;
+
+          bool tag_aktiv = false;
+          switch (t.day_of_week) {
+            case 1: tag_aktiv = id(alarm_sun).state; break;
+            case 2: tag_aktiv = id(alarm_mon).state; break;
+            case 3: tag_aktiv = id(alarm_tue).state; break;
+            case 4: tag_aktiv = id(alarm_wed).state; break;
+            case 5: tag_aktiv = id(alarm_thu).state; break;
+            case 6: tag_aktiv = id(alarm_fri).state; break;
+            case 7: tag_aktiv = id(alarm_sat).state; break;
+          }
+
+          if (tag_aktiv && t.hour == (int) id(alarm_hour).state && t.minute == (int) id(alarm_minute).state) {
+            id(alarm_ring_script).execute();
+          }
+
+  - id: alarm_ring_script
+    mode: restart
+    then:
+      - lvgl.page.show: alarm_page
+      - while:
+          condition:
+            script.is_running: alarm_ring_script
+          then:
+            - lvgl.widget.update:
+                id: alarm_bg
+                bg_color: 0xD32F2F
+            - lvgl.widget.update:
+                id: alarm_text_label
+                text_color: 0xFFFFFF
+            - delay: 500ms
+            - lvgl.widget.update:
+                id: alarm_bg
+                bg_color: 0x330000
+            - lvgl.widget.update:
+                id: alarm_text_label
+                text_color: 0x330000
+            - delay: 500ms
+
+  - id: alarm_stop_script
+    then:
+      - script.stop: alarm_ring_script
+      - script.stop: alarm_snooze_script
+      - lvgl.page.show: clock_page
+
+  - id: alarm_snooze_script
+    then:
+      - script.stop: alarm_ring_script
+      - lvgl.page.show: clock_page
+      - delay: 9min
+      - script.execute: alarm_ring_script
+
+# ---------------------------------------------------------------------------
+# WECK-LOGIK: Weckzeit, Wochentage, Hauptschalter (persistent ueber Neustarts)
+# Wortwoertlich uebernommen aus dem Schwester-Projekt -- reine Wertespeicher-Logik,
+# unabhaengig von Display/Aufloesung. Siehe Kommentar am Dateianfang.
+# ---------------------------------------------------------------------------
+
+globals:
+  - id: minute_tens
+    type: int
+    restore_value: false
+    initial_value: "3"
+  - id: minute_ones
+    type: int
+    restore_value: false
+    initial_value: "0"
+  - id: time_synced
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: sync_blink_state
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: ui_ready
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: roller_driven_update
+    type: bool
+    restore_value: false
+    initial_value: "false"
+
+number:
+  - platform: template
+    name: "Wecker Stunde"
+    id: alarm_hour
+    internal: true
+    unit_of_measurement: "h"
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 7
+    optimistic: true
+    restore_value: true
+
+  - platform: template
+    name: "Wecker Minute"
+    id: alarm_minute
+    internal: true
+    unit_of_measurement: "min"
+    min_value: 0
+    max_value: 59
+    step: 1
+    initial_value: 30
+    optimistic: true
+    restore_value: true
+
+datetime:
+  - platform: template
+    type: time
+    id: alarm_time_ha
+    name: "Weckzeit"
+    optimistic: true
+    restore_value: true
+    on_value:
+      then:
+        - number.set:
+            id: alarm_hour
+            value: !lambda "return x.hour;"
+        - number.set:
+            id: alarm_minute
+            value: !lambda "return x.minute;"
+        - if:
+            condition:
+              lambda: "return id(ui_ready) && !id(roller_driven_update);"
+            then:
+              - lvgl.roller.update:
+                  id: roller_hour
+                  selected_index: !lambda "return x.hour;"
+              - globals.set:
+                  id: minute_tens
+                  value: !lambda "return x.minute / 10;"
+              - globals.set:
+                  id: minute_ones
+                  value: !lambda "return x.minute % 10;"
+              - lvgl.roller.update:
+                  id: roller_minute_tens
+                  selected_index: !lambda "return id(minute_tens);"
+              - lvgl.roller.update:
+                  id: roller_minute_ones
+                  selected_index: !lambda "return id(minute_ones);"
+
+switch:
+  - platform: template
+    name: "Wecker Temperaturzeile ausblenden falls leer"
+    id: temp_hide_switch
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - script.execute: update_temp_label_script
+    on_turn_off:
+      then:
+        - script.execute: update_temp_label_script
+
+  - platform: template
+    name: "Wecker aktiv"
+    id: alarm_master_switch
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: master_switch_widget
+                  state:
+                    checked: true
+              - script.execute: update_master_switch_label_script
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: master_switch_widget
+                  state:
+                    checked: false
+              - script.execute: update_master_switch_label_script
+
+  - platform: template
+    name: "Wecker Montag"
+    id: alarm_mon
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_mon
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_mon
+                  state:
+                    checked: false
+  - platform: template
+    name: "Wecker Dienstag"
+    id: alarm_tue
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_tue
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_tue
+                  state:
+                    checked: false
+  - platform: template
+    name: "Wecker Mittwoch"
+    id: alarm_wed
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_wed
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_wed
+                  state:
+                    checked: false
+  - platform: template
+    name: "Wecker Donnerstag"
+    id: alarm_thu
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_thu
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_thu
+                  state:
+                    checked: false
+  - platform: template
+    name: "Wecker Freitag"
+    id: alarm_fri
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_fri
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_fri
+                  state:
+                    checked: false
+  - platform: template
+    name: "Wecker Samstag"
+    id: alarm_sat
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_sat
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_sat
+                  state:
+                    checked: false
+  - platform: template
+    name: "Wecker Sonntag"
+    id: alarm_sun
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_sun
+                  state:
+                    checked: true
+    on_turn_off:
+      then:
+        - if:
+            condition:
+              lambda: "return id(ui_ready);"
+            then:
+              - lvgl.widget.update:
+                  id: checkbox_sun
+                  state:
+                    checked: false
+
+# ---------------------------------------------------------------------------
+# LVGL – Uhrzeit, Einstellungen, Alarm mit grosser Touchflaeche
+# NEUES Layout fuer 320x240 (Querformat per rotation: 90 in der lvgl:-Sektion unten).
+# Alle Koordinaten sind ein ERSTER ENTWURF (kein Emulator/Geraet zum Testen verfuegbar) --
+# analog zum bisherigen Projektvorgehen bitte am echten Geraet feinjustieren, falls Text
+# abgeschnitten wird oder Touchflaechen sich ueberlappen.
+# ---------------------------------------------------------------------------
+
+font:
+  # Kleinere Groessen als beim 7"-Board (dort 800x480) -- angepasst an 320x240.
+  - file: "gfonts://Roboto"
+    id: font_huge
+    size: 44
+    bpp: 4
+    glyphsets:
+      - GF_Latin_Core
+    ignore_missing_glyphs: true
+  - file: "gfonts://Roboto"
+    id: font_large
+    size: 26
+    bpp: 4
+    glyphsets:
+      - GF_Latin_Core
+    ignore_missing_glyphs: true
+  - file: "gfonts://Roboto"
+    id: font_medium
+    size: 18
+    bpp: 4
+    glyphsets:
+      - GF_Latin_Core
+    ignore_missing_glyphs: true
+  - file: "gfonts://Roboto"
+    id: font_small
+    size: 14
+    bpp: 4
+    glyphsets:
+      - GF_Latin_Core
+    ignore_missing_glyphs: true
+  - file: "gfonts://Roboto"
+    id: font_clock_time
+    size: 64
+    bpp: 4
+    glyphsets:
+      - GF_Latin_Core
+    ignore_missing_glyphs: true
+  - file: "gfonts://Roboto"
+    id: font_clock_date
+    size: 16
+    bpp: 4
+    glyphsets:
+      - GF_Latin_Core
+    ignore_missing_glyphs: true
+
+lvgl:
+  displays:
+    - waveshare_display
+  touchscreens:
+    - waveshare_touch
+  # rotation gehoert hier hin, NICHT in die display:-Sektion -- rotation dort ist mit LVGL
+  # nicht kompatibel (LVGL braucht die Drehung selbst, u.a. fuer die Touch-Koordinaten-
+  # Zuordnung). Falls das Bild auf dem Kopf steht: 90 -> 270 testen.
+  rotation: 90
+  pages:
+    - id: clock_page
+      bg_color: 0x000000
+      widgets:
+        - label:
+            id: outside_room_temp_label
+            align: TOP_LEFT
+            x: 8
+            y: 6
+            text_font: font_small
+            text_color: 0xAAAAAA
+            text: ""
+        - obj:
+            id: ntp_status_dot
+            align: TOP_RIGHT
+            x: -8
+            y: 6
+            width: 12
+            height: 12
+            radius: 6
+            bg_color: 0xF44336
+        - label:
+            align: TOP_MID
+            x: 0
+            y: 46
+            id: clock_time_label
+            text_font: font_clock_time
+            text_color: 0xFFFFFF
+            text: "--:--"
+        - label:
+            align: TOP_MID
+            x: 0
+            y: 130
+            id: clock_date_label
+            text_font: font_clock_date
+            text_color: 0xAAAAAA
+            text: ""
+        # Blinkt an derselben Stelle wie das Datum, solange NTP noch nicht
+        # synchronisiert ist (Blink-Logik siehe interval: oben).
+        - label:
+            id: sync_status_label
+            align: TOP_MID
+            x: 0
+            y: 130
+            text_font: font_clock_date
+            text_color: 0xFFA500
+            text: "Synchronisiere Zeit"
+        - label:
+            id: alarm_summary_label
+            align: BOTTOM_MID
+            x: 0
+            y: -40
+            width: 300
+            long_mode: WRAP
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xAAAAAA
+            text: ""
+        - button:
+            align: BOTTOM_RIGHT
+            x: -10
+            y: -6
+            width: 80
+            height: 30
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Einst."
+                  text_color: 0xFFFFFF
+                  text_font: font_small
+            on_click:
+              then:
+                - lvgl.roller.update:
+                    id: roller_hour
+                    selected_index: !lambda "return (int) id(alarm_hour).state;"
+                - globals.set:
+                    id: minute_tens
+                    value: !lambda "return (int) id(alarm_minute).state / 10;"
+                - globals.set:
+                    id: minute_ones
+                    value: !lambda "return (int) id(alarm_minute).state % 10;"
+                - lvgl.roller.update:
+                    id: roller_minute_tens
+                    selected_index: !lambda "return id(minute_tens);"
+                - lvgl.roller.update:
+                    id: roller_minute_ones
+                    selected_index: !lambda "return id(minute_ones);"
+                - script.execute: live_sync_switches_script
+                - lvgl.page.show: settings_page
+
+    - id: settings_page
+      bg_color: 0x1A1A1A
+      widgets:
+        - label:
+            align: TOP_MID
+            x: 0
+            y: 4
+            text_font: font_medium
+            text_color: 0xFFFFFF
+            text: "Weckzeit"
+
+        - button:
+            align: TOP_LEFT
+            x: 6
+            y: 2
+            width: 64
+            height: 28
+            bg_color: 0xD32F2F
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Zurück"
+                  text_color: 0xFFFFFF
+                  text_font: font_small
+            on_click:
+              then:
+                - script.execute: clock_update_script
+                - lvgl.page.show: clock_page
+
+        # "OK"-Taste -- quittiert die Einstellung mit einem kurzen Aufblitzen der
+        # eingestellten Weckzeit, dann zurueck zur Uhrzeit-Seite.
+        - button:
+            align: TOP_RIGHT
+            x: -6
+            y: 2
+            width: 64
+            height: 28
+            bg_color: 0x2E7D32
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "OK"
+                  text_color: 0xFFFFFF
+                  text_font: font_small
+            on_click:
+              then:
+                - lvgl.label.update:
+                    id: ok_confirm_label
+                    text: !lambda |-
+                      static char buf[16];
+                      snprintf(buf, sizeof(buf), "%02d:%02d", (int) id(alarm_hour).state,
+                          (int) id(alarm_minute).state);
+                      return buf;
+                - lvgl.widget.show: ok_confirm_label
+                - delay: 150ms
+                - lvgl.widget.hide: ok_confirm_label
+                - delay: 100ms
+                - lvgl.widget.show: ok_confirm_label
+                - delay: 150ms
+                - lvgl.widget.hide: ok_confirm_label
+                - delay: 100ms
+                - lvgl.widget.show: ok_confirm_label
+                - delay: 400ms
+                - lvgl.widget.hide: ok_confirm_label
+                - script.execute: clock_update_script
+                - lvgl.page.show: clock_page
+
+        # Bestaetigungs-Anzeige fuer die OK-Taste -- standardmaessig unsichtbar, blitzt
+        # nur kurz auf und ueberlagert dabei kurzzeitig die Roller (kein eigener Platz
+        # auf diesem schmalen Bildschirm vorgesehen, siehe Layout-Kommentar am Dateianfang).
+        - label:
+            id: ok_confirm_label
+            align: TOP_MID
+            x: 0
+            y: 70
+            text_font: font_large
+            text_color: 0x4CAF50
+            text: ""
+            hidden: true
+
+        - label:
+            id: master_switch_label
+            align: TOP_LEFT
+            x: 10
+            y: 38
+            text_font: font_small
+            text_color: 0x4CAF50
+            text: "Wecker aktiv"
+        - switch:
+            id: master_switch_widget
+            align: TOP_RIGHT
+            x: -10
+            y: 34
+            width: 46
+            height: 24
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_master_switch
+                    else:
+                      - switch.turn_off: alarm_master_switch
+                - script.execute: update_master_switch_label_script
+
+        - roller:
+            id: roller_hour
+            align: TOP_MID
+            x: -70
+            y: 66
+            width: 66
+            height: 90
+            mode: INFINITE
+            text_font: font_medium
+            options:
+              - "00"
+              - "01"
+              - "02"
+              - "03"
+              - "04"
+              - "05"
+              - "06"
+              - "07"
+              - "08"
+              - "09"
+              - "10"
+              - "11"
+              - "12"
+              - "13"
+              - "14"
+              - "15"
+              - "16"
+              - "17"
+              - "18"
+              - "19"
+              - "20"
+              - "21"
+              - "22"
+              - "23"
+            visible_row_count: 3
+            on_value:
+              then:
+                - globals.set:
+                    id: roller_driven_update
+                    value: "true"
+                - number.set:
+                    id: alarm_hour
+                    value: !lambda "return (float) x;"
+                - datetime.time.set:
+                    id: alarm_time_ha
+                    time: !lambda |-
+                      return {.second = 0, .minute = (int) id(alarm_minute).state,
+                          .hour = (int) x};
+                - globals.set:
+                    id: roller_driven_update
+                    value: "false"
+
+        - label:
+            align: TOP_MID
+            x: -18
+            y: 98
+            text_font: font_large
+            text_color: 0xFFFFFF
+            text: ":"
+
+        - roller:
+            id: roller_minute_tens
+            align: TOP_MID
+            x: 8
+            y: 66
+            width: 42
+            height: 90
+            mode: INFINITE
+            text_font: font_medium
+            options:
+              - "0"
+              - "1"
+              - "2"
+              - "3"
+              - "4"
+              - "5"
+            visible_row_count: 3
+            on_value:
+              then:
+                - globals.set:
+                    id: roller_driven_update
+                    value: "true"
+                - globals.set:
+                    id: minute_tens
+                    value: !lambda "return x;"
+                - number.set:
+                    id: alarm_minute
+                    value: !lambda "return (float) (id(minute_tens) * 10 + id(minute_ones));"
+                - datetime.time.set:
+                    id: alarm_time_ha
+                    time: !lambda |-
+                      return {.second = 0, .minute = id(minute_tens) * 10 + id(minute_ones),
+                          .hour = (int) id(alarm_hour).state};
+                - globals.set:
+                    id: roller_driven_update
+                    value: "false"
+
+        - roller:
+            id: roller_minute_ones
+            align: TOP_MID
+            x: 54
+            y: 66
+            width: 42
+            height: 90
+            mode: INFINITE
+            text_font: font_medium
+            options:
+              - "0"
+              - "1"
+              - "2"
+              - "3"
+              - "4"
+              - "5"
+              - "6"
+              - "7"
+              - "8"
+              - "9"
+            visible_row_count: 3
+            on_value:
+              then:
+                - globals.set:
+                    id: roller_driven_update
+                    value: "true"
+                - globals.set:
+                    id: minute_ones
+                    value: !lambda "return x;"
+                - number.set:
+                    id: alarm_minute
+                    value: !lambda "return (float) (id(minute_tens) * 10 + id(minute_ones));"
+                - datetime.time.set:
+                    id: alarm_time_ha
+                    time: !lambda |-
+                      return {.second = 0, .minute = id(minute_tens) * 10 + id(minute_ones),
+                          .hour = (int) id(alarm_hour).state};
+                - globals.set:
+                    id: roller_driven_update
+                    value: "false"
+
+        - label:
+            align: TOP_MID
+            x: 0
+            y: 160
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Wochentage"
+
+        # 7 Checkboxen in EINER Reihe (anders als beim 7"-Board dort teils in einer breiten
+        # Reihe ueber 540px) -- bei 320px Breite eng, aber machbar. Indicator ist
+        # standardmaessig GRAU (nicht angehakt) und wird GRUEN, sobald angehakt.
+        - checkbox:
+            id: checkbox_mon
+            align: TOP_MID
+            x: -120
+            y: 182
+            text: "Mo"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_mon
+                    else:
+                      - switch.turn_off: alarm_mon
+        - checkbox:
+            id: checkbox_tue
+            align: TOP_MID
+            x: -80
+            y: 182
+            text: "Di"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_tue
+                    else:
+                      - switch.turn_off: alarm_tue
+        - checkbox:
+            id: checkbox_wed
+            align: TOP_MID
+            x: -40
+            y: 182
+            text: "Mi"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_wed
+                    else:
+                      - switch.turn_off: alarm_wed
+        - checkbox:
+            id: checkbox_thu
+            align: TOP_MID
+            x: 0
+            y: 182
+            text: "Do"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_thu
+                    else:
+                      - switch.turn_off: alarm_thu
+        - checkbox:
+            id: checkbox_fri
+            align: TOP_MID
+            x: 40
+            y: 182
+            text: "Fr"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_fri
+                    else:
+                      - switch.turn_off: alarm_fri
+        - checkbox:
+            id: checkbox_sat
+            align: TOP_MID
+            x: 80
+            y: 182
+            text: "Sa"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_sat
+                    else:
+                      - switch.turn_off: alarm_sat
+        - checkbox:
+            id: checkbox_sun
+            align: TOP_MID
+            x: 120
+            y: 182
+            text: "So"
+            text_color: 0xFFFFFF
+            text_font: font_small
+            indicator:
+              bg_color: 0x555555
+              checked:
+                bg_color: 0x4CAF50
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return x;"
+                    then:
+                      - switch.turn_on: alarm_sun
+                    else:
+                      - switch.turn_off: alarm_sun
+
+    # Alarm-Seite: zwei GROSSE, nebeneinander liegende Touchflaechen (130x140 statt
+    # 260x260 beim 7"-Board -- bei 320px Breite ist nebeneinander trotzdem gut machbar,
+    # anders als bei einem 240px-Hochformat-Layout, das hier bewusst NICHT gewaehlt wurde).
+    - id: alarm_page
+      bg_color: 0x330000
+      widgets:
+        - obj:
+            id: alarm_bg
+            width: 100%
+            height: 100%
+            align: CENTER
+            bg_color: 0x330000
+            border_width: 0
+            radius: 0
+        - label:
+            id: alarm_text_label
+            align: TOP_MID
+            x: 0
+            y: 14
+            text_font: font_huge
+            text_color: 0xFF1744
+            text: "ALARM"
+        - button:
+            align: LEFT_MID
+            x: 16
+            y: 25
+            width: 130
+            height: 140
+            bg_color: 0x2E7D32
+            radius: 16
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "SNOOZE\n9 Min"
+                  text_color: 0xFFFFFF
+                  text_font: font_medium
+            on_click:
+              then:
+                - script.execute: alarm_snooze_script
+        - button:
+            align: RIGHT_MID
+            x: -16
+            y: 25
+            width: 130
+            height: 140
+            bg_color: 0xD32F2F
+            radius: 16
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "STOP"
+                  text_color: 0xFFFFFF
+                  text_font: font_medium
+            on_click:
+              then:
+                - script.execute: alarm_stop_script
