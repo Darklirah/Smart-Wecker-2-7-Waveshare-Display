@@ -15,8 +15,8 @@ Stellen, die unten ausdrücklich als "ungetestete Annahme" markiert sind.
 | CPU | Xtensa LX7 Dual-Core, bis 240 MHz | Waveshare Wiki |
 | Funk | Wi-Fi 2.4 GHz (802.11 b/g/n), Bluetooth 5 (LE) | Waveshare Wiki |
 | Display | 2.8", **240×320** (physisch Hochformat), 262K Farben, **ST7789**, 4-Draht-SPI | Waveshare Wiki |
-| Touch | Kapazitiv, 5-Punkt, **CST328** (V1) bzw. CST3530 (V2), I2C, mit Interrupt | Waveshare Wiki / Docs |
-| Sonstige Onboard-Chips (ungenutzt in diesem Projekt) | QMI8658 (IMU), PCF85063 (RTC), PCM5101 (I2S-Audio-DAC) + Verstärker + 8Ω/2W-Lautsprecher, TF-Kartenslot | Waveshare Wiki |
+| Touch | Kapazitiv, 5-Punkt, **CST328** (V1) bzw. **CST3530** (V2, Adresse `0x58`), I2C, mit Interrupt. **Das vorliegende Exemplar ist sehr wahrscheinlich V2**, siehe [Touch-Diagnose-Status.md](Touch-Diagnose-Status.md) | Waveshare Wiki / Docs / Waveshare-Treiber `esp_lcd_touch_cst3530` |
+| Sonstige Onboard-Chips | PCM5101 (I2S-Audio-DAC) + Verstärker + 8Ω/2W-Lautsprecher (genutzt für den Weckton); ungenutzt: QMI8658 (IMU), PCF85063 (RTC), TF-Kartenslot | Waveshare Wiki |
 
 > **Wichtig zur Orientierung:** Das Panel ist physisch **240 (breit) × 320 (hoch)**, also
 > Hochformat. Dieses Projekt nutzt es per `rotation: 90°` als **Querformat 320×240**
@@ -53,27 +53,69 @@ sich verlustfrei per LEDC ansteuern lassen — am Gerät noch nicht verifiziert.
 
 ## Touch-Pinbelegung (eigener, dedizierter I2C-Bus — NICHT der externe 12-Pin-Header-Bus!)
 
+> **Überholt am 17.09.2026:** Die Angaben unten zu Adresse `0x1A`, CST328-Firmware-CRC und
+> Reset als Ursache stammen aus der Zeit, als das Board noch für V1 (CST328) gehalten wurde.
+> Tatsächlich ist es V2 mit **CST3530 an Adresse `0x58`**, eingebunden über die lokale
+> Komponente `components/cst3530/`. Die Pins (SDA GPIO1, SCL GPIO3, RST GPIO2, INT GPIO4)
+> stimmen weiterhin. Siehe [Touch-Diagnose-Status.md](Touch-Diagnose-Status.md).
+
 | TP-Pin | ESP32-S3 | ESPHome-Rolle |
 |---|---|---|
 | TP_SDA | GPIO1 | `i2c: sda` |
 | TP_SCL | GPIO3 | `i2c: scl` |
 | TP_INT | GPIO4 | `touchscreen: interrupt_pin` |
-| TP_RST | GPIO2 | **bewusst NICHT in der YAML gesetzt**, siehe Bug-Hinweis unten |
+| TP_RST | GPIO2 | `touchscreen: reset_pin` — **muss aktiv angesteuert werden**, siehe unten |
+| I2C-Adresse | `0x1A` (Komponenten-Standard, nichts extra setzen) | bestätigt per Waveshare-Originaldemo, siehe unten |
 
-**Bug-Hinweis `reset_pin` bei `platform: cst328`:** mehrere unabhängige Quellen (siehe
-`quellen.md`) bestätigen, dass der ESPHome-CST328-Treiber den Touch-Chip **nicht initialisiert,
-wenn `reset_pin` gesetzt ist**. TP_RST (GPIO2) bleibt daher elektrisch unbeschaltet in der
-Software; der CST328 nutzt seinen eigenen Power-on-Reset. Falls Touch nach dem Flashen gar nicht
-reagiert, ist das der erste Verdächtige, den man (mit `i2c: scan: true` im Log) prüfen sollte.
+**Endgültig geklärt (16.09.2026) per Waveshares eigenem Arduino-Demo für dieses Board**
+(`ESP32-S3-Touch-LCD-2.8-Demo.zip`, Datei `Touch_CST328.cpp`/`.h`, direkt von
+`files.waveshare.com` geladen und ausgewertet): Pins UND Adresse waren von Anfang an
+richtig (GPIO1/2/3/4, Adresse `0x1A`) — der eigentliche Fehler war das **Weglassen des
+Reset-Pins**. Waveshares eigener, nachweislich funktionierender Code führt vor jedem
+I2C-Zugriff aktiv diese Sequenz auf TP_RST (GPIO2) aus:
+```c
+digitalWrite(RST, HIGH); delay(50);
+digitalWrite(RST, LOW);  delay(5);
+digitalWrite(RST, HIGH); delay(50);
+```
+Ohne diesen Reset blieb der Chip in einem undefinierten Zustand: der I2C-Scan fand ihn
+unter einer falschen Adresse (`0x58` statt `0x1A`), und der von ESPHome gelesene
+"Firmware-CRC"-Wert (Register `0xD1FC`, Byte-Offset 2-3 = absolute Adresse `0xD1FE`) war
+Datenmüll (`0x7C20` statt des von Waveshares eigenem Code an EXAKT derselben
+Speicherstelle erwarteten `0xCACA`-Bereitschafts-Markers). Mit gesetztem `reset_pin:
+GPIO2` nutzt der ESPHome-`cst328`-Treiber intern eine sehr ähnliche Reset-Sequenz
+(HIGH → LOW 5ms → HIGH, danach 300ms warten) automatisch selbst — kein lokaler
+Komponenten-Patch nötig.
 
-**Diskrepanz-Hinweis:** Die offizielle ESPHome-Dokumentationsseite für `cst328` druckt ein
-"Sample config for the Waveshare ESP32-S3 Touch LCD 2.8 board" mit **abweichenden** Pins
-(sda=GPIO6, scl=GPIO7, interrupt=GPIO8, reset=GPIO17). Diese Werte passen zu **keinem** anderen
-Signal aus der Waveshare-Wiki-Schaltplantabelle (die dagegen in sich stimmig ist: IMU/RTC teilen
-sich nachvollziehbar den externen Bus GPIO10/11, TF-Karte liegt auf eigenen, kollisionsfreien
-SPI-Pins). Diese YAML folgt deshalb der Waveshare-Wiki-Tabelle (GPIO1/2/3/4). **Falls nach dem
-Flashen kein Touch-Chip auf dem I2C-Bus gefunden wird**, ist der ESPHome-Doku-Wert (sda=6, scl=7,
-interrupt=8) der nächste Versuch — evtl. unterscheiden sich Hardware-Revisionen.
+**Korrigiert:** Ein zuvor in dieser Datei dokumentierter "Bug-Hinweis" (mehrere generische
+Web-Quellen behaupteten, `reset_pin` bringe den `cst328`-Treiber zum Nicht-Starten) hat
+sich für DIESES Board als Fehlspur erwiesen — vermutlich bezog sich das auf andere
+Boards/Verdrahtungen. Lektion: bei einem Widerspruch zwischen generischen
+Web-/Forenquellen und dem tatsächlichen, vom Hersteller für exakt dieses Board
+veröffentlichten Referenzcode gewinnt der Referenzcode. Siehe
+[Docs/ESPHome-Lessons-Learned.md](ESPHome-Lessons-Learned.md) für die volle Herleitung
+inkl. der zwischenzeitlich (und wieder verworfenen) Idee eines lokalen
+Komponenten-Patches.
+
+**Pin-Diskrepanz zur ESPHome-eigenen `cst328`-Dokumentation (geklärt):** Die offizielle
+ESPHome-Dokumentationsseite für `cst328` druckt ein "Sample config for the Waveshare
+ESP32-S3 Touch LCD 2.8 board" mit abweichenden Pins (sda=GPIO6, scl=GPIO7,
+interrupt=GPIO8, reset=GPIO17). Diese Werte passen zu keinem anderen Signal der
+Waveshare-Hardware und werden durch Waveshares eigenes Demo widerlegt — die Wiki-Pins
+(GPIO1/2/3/4) sind korrekt, die ESPHome-Doku-Werte offenbar falsch/von einem anderen
+Board übernommen.
+
+## Taster und LEDs (laut Schaltplan `ESP32-S3-Touch-LCD-2.8.pdf`, geprüft 17.09.2026)
+
+| Bauteil | Anschluss | Nutzung |
+|---|---|---|
+| Key1 "PWR" (Akku-Taste) | Netz `Key_BAT` = **GPIO6**, 10k Pull-up auf 3V3, gedrückt = LOW (über Schottky-Diode D2). Schaltet im Akkubetrieb zusätzlich den P-MOSFET Q1 ein | beendet den Alarm (`binary_sensor` `pwr_button`) |
+| Key2 "BOOT" | GPIO0, 10k Pull-up, gedrückt = LOW | ungenutzt: GPIO0 ist ein Strapping-Pin (gedrückt beim Neustart → Download-Modus) |
+| Key3 "RESET" | CHIP_PU (EN) | Hardware-Reset, nicht per Software lesbar |
+| `BAT_Control` | GPIO7 | hält im reinen Akkubetrieb die Versorgung; bei USB-Betrieb nicht nötig, ungenutzt |
+| `BAT_ADC` | GPIO8 (Spannungsteiler 200k/100k) | ungenutzt |
+| LED1 (rot) | Status-Ausgang des Ladereglers ETA6098 | fest verdrahtet, nicht abschaltbar |
+| LED2 (rot) | USB-Versorgung (Typ-C-Bereich) | fest verdrahtet, nicht abschaltbar |
 
 ## Display-Software-Komponente: `mipi_spi` statt `st7789v`
 
@@ -82,10 +124,11 @@ zukünftigen Version entfernt"). Diese YAML nutzt stattdessen den Nachfolger `mi
 `model: ST7789V` (Treiber-Preset liefert die 240×320-Standardmaße automatisch).
 
 **Ungetestete Annahmen (Erstversuch, ggf. am Gerät nachjustieren):**
-- `invert_colors: true` — bei den meisten IPS-ST7789-Panels nötig, ohne diese Option sind Farben
-  oft invertiert. Nicht am echten Panel verifiziert.
-- `color_order: rgb` — ESPHome-Standard für `mipi_spi` ist `bgr`; falls Farben vertauscht
-  erscheinen (z.B. Blau statt Rot), auf `bgr` zurückstellen oder umgekehrt testen.
+- `invert_colors: true` — bei den meisten IPS-ST7789-Panels nötig. Schwarz/Weiß/Grau erscheinen
+  am Gerät korrekt, die Einstellung passt also.
+- **Korrigiert 17.09.2026:** `color_order: rgb` war falsch. Gelb (`0xFFD600`) wurde als Cyan
+  angezeigt, Rot und Blau waren also vertauscht (grüne und graue Elemente fielen deshalb nicht
+  auf). Jetzt `color_order: bgr` (ESPHome-Standard), am Gerät bestätigt: alle Farben stimmen.
 - Touch-Ausrichtung nach der 90°-Rotation: die allgemeine ESPHome-Touchscreen-Doku sagt, dass die
   Auflösung/Rotation automatisch vom verknüpften `display:` übernommen wird (`touchscreen:
   display: waveshare_display`) — nicht an echter Hardware verifiziert. Falls Tippen an der
@@ -100,11 +143,10 @@ einen Boot-Absturz ("MSPI Timing: flash model not verified", siehe Memory
 `speed:`** (nur `mode: octal`, ESP-IDF-Standardwert). Falls beim ersten Flashen genau diese
 Absturzmeldung auftritt: `speed: 40MHz` (oder niedriger) ergänzen.
 
-## Kein IO-Expander, aber ein ungenutztes Zusatzfeature: Onboard-Lautsprecher
+## Onboard-Lautsprecher (genutzt seit 17.09.2026, am Gerät noch nicht getestet)
 
-Anders als das 7"-Board hat dieses Board einen **echten Onboard-Lautsprecher** (PCM5101
-I2S-DAC + Verstärker + 8Ω/2W-Speaker, I2S-Pins: LRCK=GPIO38, DIN=GPIO47, BCK=GPIO48). Der Nutzer
-hat nur um eine reine Logik-Portierung + Auflösungs-Anpassung gebeten — Audio wurde deshalb
-**bewusst nicht** in diese erste Version aufgenommen (der 7"-Wecker ist rein visuell, ohne Ton,
-und das wurde hier 1:1 übernommen). Ein hörbarer Alarmton wäre auf diesem Board technisch möglich
-und wäre eine naheliegende spätere Erweiterung, falls gewünscht.
+PCM5101 I2S-DAC + Verstärker APA2068 + 8Ω/2W-Lautsprecher, I2S-Pins: LRCK=GPIO38, DIN=GPIO47,
+BCK=GPIO48, kein MCLK. Laut Schaltplan sind `XSMT` (Soft-Mute) fest auf 3V3 und `FMT` auf GND
+gelegt, der Verstärker hat ebenfalls keinen GPIO-gesteuerten Mute/Shutdown — es sind also keine
+Steuer-Pins nötig. In der YAML: `i2s_audio` + `speaker: platform: i2s_audio` (extern, stereo,
+44,1 kHz) + `media_player: platform: speaker`.

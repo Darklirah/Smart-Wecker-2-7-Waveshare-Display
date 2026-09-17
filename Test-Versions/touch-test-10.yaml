@@ -1,0 +1,266 @@
+# Smart-Wecker LCD-2.8 -- REINE TOUCH-DIAGNOSE (touch-test-10.yaml, 17.09.2026)
+#
+# NEUE URSACHE: das Board ist sehr wahrscheinlich die V2-Revision mit Touch-Chip CST3530
+# (nicht CST328 und nicht GT911). Waveshare: "V1 ... CST328", "V2 ... CST3530"; V1 ist
+# seit 05.06.2026 abgekuendigt, ausgeliefert wird nur noch V2. Belege:
+#   - Waveshares eigener ESP-IDF-Treiber esp_lcd_touch_cst3530 definiert
+#     ESP_LCD_TOUCH_IO_I2C_CST3530_ADDRESS = 0x58 -- exakt die Adresse, die unser I2C-Scan
+#     in JEDEM Boot-Log gefunden hat.
+#   - Der CST3530 spricht ein anderes Protokoll: 4-Byte-Befehlswoerter (z.B. D0 07 00 00 =
+#     Touch lesen, D0 03 00 00 = Chip-Info, D0 00 02 AB = quittieren) statt 16-Bit-
+#     Registeradressen. CST328- und GT911-Treiber schicken 2-Byte-Adressen -> der Chip
+#     antwortet mit Datenmuell. Das erklaert auch, warum die RAWBUF-Daten in Runde 06/07
+#     byte-identisch reproduzierbar waren: deterministische Antwort auf einen falschen
+#     Befehl, kein elektrisches Stoersignal (dann waeren sie nie zweimal gleich).
+#
+# AENDERUNG GEGENUEBER touch-test-09.yaml (genau eine): `platform: gt911` ->
+# `platform: cst3530` (neue lokale Komponente components/cst3530/, portiert aus Waveshares
+# Treiber). Pins, Adresse 0x58, reset_pin, kein interrupt_pin (Polling) und die
+# LVGL-Testseite bleiben unveraendert.
+#
+# WAS IM LOG ZU ERWARTEN IST:
+#   Boot:   "[cst3530.touchscreen] CST3530 found: ID 0x..., FW 0x..., resolution BxH"
+#           -> Chip antwortet mit dem richtigen Protokoll (Marker CA CA erkannt).
+#   Touch:  "[cst3530.touchscreen] frame: ..." (DEBUG) und "on_touch: x=.. y=.."
+#           -> dieselbe Ecke mehrmals antippen: x_raw/y_raw muessen jetzt nahezu gleich sein.
+#   Fehlt "CST3530 found" und steht dort "No valid CST3530 info response": Log-Zeile schicken.
+#
+# Ablage-Konvention: Test-Versions/touch-test-<NN>.yaml, aufsteigend nummeriert.
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [cst3530]
+
+esphome:
+  name: touch-test-lcd28
+  friendly_name: Touch-Test-LCD-2.8
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    advanced:
+      loop_task_stack_size: 24576
+
+psram:
+  mode: octal
+
+logger:
+
+ota:
+  - platform: esphome
+    password: !secret OTA_Secret
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  ap:
+    ssid: "Touch-Test-LCD-2.8 Fallback"
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+# ---------------------------------------------------------------------------
+# DISPLAY, TOUCH, BACKLIGHT
+# ---------------------------------------------------------------------------
+
+i2c:
+  id: bus_touch
+  sda: GPIO1
+  scl: GPIO3
+  scan: true
+
+touchscreen:
+  platform: cst3530
+  id: waveshare_touch
+  i2c_id: bus_touch
+  display: waveshare_display
+  # interrupt_pin: GPIO4 -- wie in Runde 09 bewusst weggelassen (Polling), damit sich
+  # gegenueber Runde 09 nur das Protokoll aendert. Sobald Koordinaten stimmen, kann der
+  # Interrupt in einer eigenen Runde wieder aktiviert werden.
+  reset_pin: GPIO2
+  address: 0x58
+  transform:
+    swap_xy: false
+    mirror_x: false
+    mirror_y: false
+  on_touch:
+    then:
+      - lambda: |-
+          ESP_LOGI("touch-test", "on_touch: x=%d y=%d  (x_raw=%d y_raw=%d)",
+              touch.x, touch.y, touch.x_raw, touch.y_raw);
+
+spi:
+  clk_pin: GPIO40
+  mosi_pin: GPIO45
+
+display:
+  - platform: mipi_spi
+    model: ST7789V
+    id: waveshare_display
+    cs_pin: GPIO42
+    dc_pin: GPIO41
+    reset_pin: GPIO39
+    color_order: rgb
+    invert_colors: true
+
+output:
+  - platform: ledc
+    id: lcdbacklight_output
+    pin: GPIO5
+    frequency: 2000Hz
+
+light:
+  - platform: monochromatic
+    output: lcdbacklight_output
+    id: lcdbacklight
+    name: "LCD Backlight"
+    restore_mode: ALWAYS_ON
+
+# ---------------------------------------------------------------------------
+# 4 grosse Zahlen-Tasten in den Ecken (1=oben links, 2=oben rechts, 3=unten rechts,
+# 4=unten links) -- unveraendert aus touch-test-09.yaml.
+# ---------------------------------------------------------------------------
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_number
+    size: 40
+  - file: "gfonts://Roboto"
+    id: font_center
+    size: 96
+
+lvgl:
+  displays:
+    - waveshare_display
+  touchscreens:
+    - waveshare_touch
+  rotation: 90
+  pages:
+    - id: test_page
+      bg_color: 0x000000
+      widgets:
+        - label:
+            id: center_label
+            align: CENTER
+            text_font: font_center
+            text_color: 0x4CAF50
+            text: ""
+
+        - button:
+            id: btn_1
+            align: TOP_LEFT
+            x: 10
+            y: 10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "1"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 1 (oben links) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "1"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 1 (oben links) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
+
+        - button:
+            id: btn_2
+            align: TOP_RIGHT
+            x: -10
+            y: 10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "2"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 2 (oben rechts) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "2"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 2 (oben rechts) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
+
+        - button:
+            id: btn_3
+            align: BOTTOM_RIGHT
+            x: -10
+            y: -10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "3"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 3 (unten rechts) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "3"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 3 (unten rechts) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
+
+        - button:
+            id: btn_4
+            align: BOTTOM_LEFT
+            x: 10
+            y: -10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "4"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 4 (unten links) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "4"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 4 (unten links) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""

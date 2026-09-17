@@ -1,74 +1,13 @@
-# Smart-Wecker (Waveshare ESP32-S3-Touch-LCD-2.8 Variante) – ESPHome-Hauptkonfiguration
-# Board: Waveshare ESP32-S3-Touch-LCD-2.8 (V1, ST7789-Display, CST328-Touch)
-# Details/Quellen: siehe Docs/hardware-specs.md und Docs/quellen.md
-#
-# HERKUNFT DIESER DATEI: 1:1 portierte Weck-Logik aus dem Schwester-Projekt
-# Smart-Wecker-Waveshare/Smart-Wecker-Waveshare_MQTT.yaml (Waveshare ESP32-S3-Touch-LCD-7,
-# 800x480, RGB-Parallel-Display). ALLE LVGL-Widget-IDs wurden absichtlich unverändert
-# übernommen (clock_time_label, master_switch_widget, checkbox_mon..sun, roller_*, ...) --
-# dadurch konnten globals:/number:/datetime:/switch:/script:/time:/interval:-Abschnitte
-# WORTWOERTLICH unveraendert kopiert werden. Neu geschrieben wurden NUR: die
-# Hardware-Sektion (i2c/touchscreen/spi/display/output/light, komplett anderes Board ohne
-# CH422G-IO-Expander) und das lvgl: pages:-Layout (neue Koordinaten fuer 320x240 statt
-# 800x480, siehe Kommentare dort).
-#
-# WICHTIGSTER UNTERSCHIED ZUM SCHWESTER-PROJEKT: dieses Board hat KEINEN CH422G-IO-Expander --
-# alle Signale (Backlight, Display-Reset, Touch) haengen an regulaeren ESP32-S3-GPIOs. Das
-# Backlight ist ausserdem PWM-dimmbar (nicht nur Ein/Aus wie beim 7"-Board), siehe
-# Docs/hardware-specs.md.
-#
-# AUFLOESUNG/ORIENTIERUNG: das Panel ist physisch 240 (breit) x 320 (hoch) -- wird hier per
-# `rotation: 90` als Querformat 320x240 genutzt (Nutzerentscheidung 16.09.2026), analog zum
-# breiten Layout des 7"-Weckers. Falls das Bild auf dem Kopf steht: rotation: 90 -> 270 testen.
-#
-# UNGETESTETE ANNAHMEN (Erstversuch, siehe Docs/hardware-specs.md fuer Details und
-# Gegenmassnahmen): Touch-Pinbelegung (Waveshare-Wiki widerspricht der ESPHome-eigenen
-# Beispielkonfiguration fuer dieses Board), invert_colors/color_order des Displays, exakte
-# Pixel-Koordinaten des LVGL-Layouts, PWM-Backlight auf GPIO5, PSRAM-Geschwindigkeit ohne
-# explizite Angabe (Vorsichtsmassnahme wegen eines frueheren MSPI-Timing-Bootabsturzes auf
-# dem Schwester-Board, siehe Memory "esphome-psram-mspi-timing-crash"). Diese Datei wurde
-# NICHT kompiliert/geflasht -- wie beim Schwester-Projekt ueblich, testet der Nutzer selbst
-# ueber die Home-Assistant-ESPHome-Device-Builder-Integration und meldet das Ergebnis zurueck.
-#
-# UNVERAENDERT AUS DEM SCHWESTER-PROJEKT UEBERNOMMENE HINWEISE (gelten hier genauso):
-#
-# WECK-LOGIK: JEDE direkte Rueckkopplung "Entity aendert sich -> LVGL-Widget wird automatisch
-# aktualisiert" WAEHREND DES BOOT-RESTORES (bevor LVGL initialisiert ist) fuehrt zu Abstuerzen.
-# Die on_turn_on/on_turn_off-Handler der Schalter UND der Weckzeit-on_value-Handler (Roller)
-# duerfen ein lvgl.*.update ausloesen, aber NUR wenn das globale `ui_ready`-Flag bereits `true`
-# ist (wird erst 2s NACH on_boot gesetzt). Ein zusaetzliches `roller_driven_update`-Flag
-# verhindert, dass ein Roller sich waehrend des eigenen Scrollens selbst ueberschreibt. Details:
-# ../Smart-Wecker-Waveshare/Docs/ESPHome-Lessons-Learned.md / Memory
-# "esphome-number-lvgl-roller-setup-race".
-#
-# PERSISTENZ: `preferences: flash_write_interval: 0s` weiter unten schreibt Aenderungen an
-# Weckzeit/Wochentagen sofort auf Flash statt (Standard) bis zu 1 Minute zu sammeln --
-# ohne dies ging ein kurz vor einem Neustart geaenderter Wert zuverlaessig verloren. Siehe
-# Memory "esphome-flash-write-interval-delayed-persistence".
-#
-# STAND (16.09.2026, portiert, NICHT am Geraet getestet):
-#   - Uhrzeit (grosse Anzeige) + Datum, blinkendes "Synchronisiere Zeit" bis zum ersten Sync,
-#     NTP-Status-Punkt, Statuszeile unten ("Wecker: HH:MM - Wochentage")
-#   - Aussen-/Zimmertemperatur oben (per MQTT, Quelle frei aus Home Assistant waehlbar,
-#     Schalter zum Ausblenden bei fehlendem Wert) -- identische MQTT-Topics wie beim
-#     7"-Wecker, beide Geraete koennen dieselben retained Topics parallel abonnieren
-#   - Einstellungsseite: Stunden-Roller + zwei Minuten-Ziffern-Roller (Zehner/Einer,
-#     Endlos-Scroll), Hauptschalter mit dynamischem "Wecker aktiv/inaktiv"-Label,
-#     7 Wochentag-Checkboxen -- ALLE live synchronisiert bei Fernaenderung (z.B. ueber
-#     Home Assistant), ohne die Einstellungsseite verlassen/neu oeffnen zu muessen
-#   - "OK"-Taste quittiert mit kurzem Aufblitzen der eingestellten Zeit, "Zurück"-Taste
-#     -- beide kehren zur Uhr zurueck
-#   - Native Home-Assistant-Entitaet "Weckzeit" (datetime/time) fuer komfortable
-#     Fernbedienung, bidirektional mit den (in HA verborgenen, internal:true) Rollern
-#     synchron gehalten; alarm_hour/alarm_minute + alle Wochentage + die Weckzeit-
-#     Entitaet selbst sind persistent (ueberleben Neustarts, sofort geschrieben)
-#   - Alarm: rein visuell (kein Ton auf diesem Board genutzt, obwohl technisch vorhanden --
-#     siehe Docs/hardware-specs.md) -- Hintergrund UND ein grosses rotes "ALARM"-Label
-#     blinken abwechselnd; SNOOZE (9 Min) und STOP als grosse, nebeneinander liegende
-#     Touchflaechen (130x140), damit "ALARM" oben nicht ueberlappt
-#   - Schrift: glyphsets: GF_Latin_Core (statt Standard GF_Latin_Kernel) fuer deutsche
-#     Umlaute/ß -- unkritisch auf diesem Board, da 16MB Flash (kein Flash-Budget-Problem
-#     wie beim 4MB-CrowPanel, siehe Memory "esphome-font-glyphsets-flash-size-budget")
+# Smart-Wecker für Waveshare ESP32-S3-Touch-LCD-2.8 (V2: ST7789-Display, CST3530-Touch)
+# Uhr mit Datum und Temperatur (MQTT), Weckzeit mit Wochentagen am Touchscreen oder in
+# Home Assistant einstellbar, visueller Alarm mit Snooze/Stopp.
+# Touch über die lokale Komponente components/cst3530/, siehe README.md.
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [cst3530]
 
 esphome:
   name: smart-wecker-lcd28
@@ -84,6 +23,9 @@ esphome:
             return {.second = 0, .minute = (int) id(alarm_minute).state,
                 .hour = (int) id(alarm_hour).state};
       - script.execute: update_temp_label_script
+      - light.turn_on:
+          id: lcdbacklight
+          brightness: !lambda "return id(backlight_brightness) / 100.0f;"
       - delay: 2s
       - globals.set:
           id: ui_ready
@@ -98,18 +40,16 @@ esp32:
     advanced:
       loop_task_stack_size: 24576
 
-# mode: octal -- entspricht dem verbauten 8MB-Octal-PSRAM-Chip (ESP32-S3R8). BEWUSST OHNE
-# explizite `speed:`-Angabe: auf dem Schwester-Board (Waveshare-7") fuehrte eine zu hoch
-# gewaehlte PSRAM-Geschwindigkeit zu einem Boot-Absturz ("MSPI Timing: flash model not
-# verified", siehe Memory "esphome-psram-mspi-timing-crash"). Falls diese exakte
-# Absturzmeldung beim ersten Flashen auftritt: `speed: 40MHz` ergaenzen.
+# 8 MB Octal-PSRAM, bewusst ohne speed: (zu hohe Geschwindigkeit führte beim 7"-Board zum Boot-Absturz)
 psram:
   mode: octal
 
 preferences:
   flash_write_interval: 0s
 
+# nur Fehler loggen (zur Fehlersuche wieder auf DEBUG stellen)
 logger:
+  level: ERROR
 
 ota:
   - platform: esphome
@@ -118,11 +58,7 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  # Wie beim Schwester-Projekt vorsorglich deaktiviert -- verhindert periodische
-  # WLAN-Modem-Sleep-Aufweckphasen, die dort als moeglicher Beitrag zu Anzeige-Zucken
-  # identifiziert wurden (siehe Memory "esphome-rgb-panel-pclk-frequency-minimum", auch
-  # wenn die eigentliche Ursache dort letztlich das Netzteil war -- diese Einstellung ist
-  # dennoch unschaedlich und wird als guenstige Vorsichtsmassnahme beibehalten).
+  # Energiesparmodus aus (Vorsichtsmaßnahme gegen Anzeige-Zucken)
   power_save_mode: none
   ap:
     ssid: "Smart-Wecker-LCD-2.8 Fallback"
@@ -133,16 +69,109 @@ api:
 
 captive_portal:
 
-# Identische Topics wie beim Waveshare-7"-Wecker -- dieselbe HA-Automatisierung
-# (automation.smart_wecker_waveshare_temperaturen_an_mqtt_weiterleiten) veroeffentlicht
-# bereits retained auf diese Topics, beide Geraete koennen unabhaengig voneinander
-# abonnieren, keine Kollision.
+# MQTT: Temperaturen empfangen (dieselben Topics wie beim 7"-Wecker) und Bildschirmhelligkeit mit HA verknüpfen
 mqtt:
   broker: !secret MQTT-Broker
   port: 1883
   username: !secret MQTT-user
   password: !secret MQTT-Passwort
   discovery: false
+  # HA-Entitäten per MQTT-Discovery anmelden. Seit HA 2026.8 legt HA dafür ein eigenes Gerät
+  # "Smart-Wecker-LCD-2.8 (MQTT)" an (keine Zusammenführung mit dem ESPHome-Gerät über die MAC mehr).
+  # wait_until nötig: on_connect feuert, bevor der Client "verbunden" meldet, publish würde sonst verworfen.
+  on_connect:
+    - wait_until:
+        condition:
+          mqtt.connected:
+        timeout: 10s
+    - mqtt.publish:
+        topic: homeassistant/sensor/smart-wecker-lcd28/weckton/config
+        retain: true
+        payload: !lambda |-
+          char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+          get_mac_address_pretty_into_buffer(mac);
+          return std::string(
+              "{\"name\":\"Weckton\",\"unique_id\":\"smart_wecker_lcd28_weckton\","
+              "\"state_topic\":\"smart-wecker-lcd28/weckton/status\","
+              "\"availability_topic\":\"smart-wecker-lcd28/status\","
+              "\"icon\":\"mdi:music-note\",\"device\":{\"name\":\"Smart-Wecker-LCD-2.8 (MQTT)\",\"connections\":[[\"mac\",\"") + mac + "\"]]}}";
+    - mqtt.publish:
+        topic: smart-wecker-lcd28/weckton/status
+        retain: true
+        payload: !lambda "return id(weckton_status);"
+    - mqtt.publish:
+        topic: homeassistant/number/smart-wecker-lcd28/helligkeit/config
+        retain: true
+        payload: !lambda |-
+          char mac[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
+          get_mac_address_pretty_into_buffer(mac);
+          return std::string(
+              "{\"name\":\"Bildschirmhelligkeit\",\"unique_id\":\"smart_wecker_lcd28_helligkeit\","
+              "\"command_topic\":\"smart-wecker-lcd28/helligkeit/set\","
+              "\"state_topic\":\"smart-wecker-lcd28/helligkeit\","
+              "\"availability_topic\":\"smart-wecker-lcd28/status\","
+              "\"min\":5,\"max\":100,\"step\":1,\"mode\":\"slider\",\"unit_of_measurement\":\"%\","
+              "\"icon\":\"mdi:brightness-6\",\"device\":{\"name\":\"Smart-Wecker-LCD-2.8 (MQTT)\",\"connections\":[[\"mac\",\"") + mac + "\"]]}}";
+    - script.execute: publish_brightness_script
+  on_message:
+    - topic: smart-wecker-lcd28/helligkeit/set
+      then:
+        - light.turn_on:
+            id: lcdbacklight
+            brightness: !lambda |-
+              float pct = parse_number<float>(x).value_or(id(backlight_brightness));
+              return std::clamp(pct, 5.0f, 100.0f) / 100.0f;
+    # Weckton aus HA (retained): "beep" oder URL einer MP3/WAV-Datei, die in den PSRAM geladen wird
+    - topic: smart-wecker-lcd28/weckton
+      then:
+        - globals.set:
+            id: weckton_url
+            value: !lambda "return x;"
+        - script.execute: weckton_download_script
+
+# lädt die in HA gewählte MP3/WAV-Datei per HTTP herunter
+http_request:
+  id: http_client
+  verify_ssl: false
+  timeout: 10s
+  buffer_size_rx: 4096
+
+# Audio: PCM5101-DAC (I2S) mit Verstärker und Onboard-Lautsprecher, keine Steuer-Pins nötig
+i2s_audio:
+  - id: i2s_out
+    i2s_lrclk_pin: GPIO38
+    i2s_bclk_pin: GPIO48
+
+speaker:
+  - platform: i2s_audio
+    id: board_speaker
+    i2s_audio_id: i2s_out
+    dac_type: external
+    i2s_dout_pin: GPIO47
+    channel: stereo
+    sample_rate: 44100
+
+media_player:
+  - platform: speaker
+    id: wecker_audio
+    name: "Wecker Lautsprecher"
+    volume_initial: 1.0
+    task_stack_in_psram: true
+    # Lautstärke-Slider nachziehen, wenn sie aus HA geändert wird (erst nach dem Boot, siehe ui_ready)
+    on_volume:
+      - if:
+          condition:
+            lambda: "return id(ui_ready);"
+          then:
+            - lvgl.slider.update:
+                id: volume_slider
+                value: !lambda "return x * 100.0f;"
+    announcement_pipeline:
+      speaker: board_speaker
+      format: MP3
+    files:
+      - id: beep_sound
+        file: sounds/wecker-beep.wav
 
 sensor:
   - platform: mqtt_subscribe
@@ -162,36 +191,32 @@ sensor:
       then:
         - script.execute: update_temp_label_script
 
-# ---------------------------------------------------------------------------
-# DISPLAY, TOUCH, BACKLIGHT -- komplett neu fuer dieses Board (siehe Docs/hardware-specs.md
-# fuer die Herkunft jeder Pin-Angabe und die dokumentierten offenen Fragen/Annahmen).
-# KEIN CH422G-IO-Expander -- alle Pins sind reguläre ESP32-S3-GPIOs.
-# ---------------------------------------------------------------------------
+# --- Display, Touch, Backlight (alle Pins direkt am ESP32-S3) ---
 
-# Eigener, dedizierter I2C-Bus NUR fuer den Touch-Controller (TP_SDA/TP_SCL) -- NICHT
-# identisch mit dem externen 12-Pin-Header-I2C-Bus (GPIO10/11, dort haengen IMU/RTC, hier
-# ungenutzt). Siehe Docs/hardware-specs.md, Abschnitt "Diskrepanz-Hinweis".
+# Eigener I2C-Bus nur für den Touch-Controller
 i2c:
   id: bus_touch
   sda: GPIO1
   scl: GPIO3
-  scan: true
+  scan: false
 
+# Touch-Controller CST3530 (getestet mit Test-Versions/touch-test-10.yaml)
 touchscreen:
-  platform: cst328
+  platform: cst3530
   id: waveshare_touch
   i2c_id: bus_touch
   display: waveshare_display
-  interrupt_pin: GPIO4
-  # reset_pin (TP_RST = GPIO2) wird BEWUSST NICHT gesetzt -- bekannter ESPHome-Bug: der
-  # CST328-Treiber startet den Touch-Chip nicht, wenn reset_pin konfiguriert ist. Siehe
-  # Docs/hardware-specs.md.
+  # kein interrupt_pin: Polling alle 50 ms ist getestet
+  reset_pin: GPIO2
+  # Standardadresse des CST3530
+  address: 0x58
+  # kein transform nötig, LVGL dreht die Touch-Koordinaten mit
   transform:
     swap_xy: false
     mirror_x: false
     mirror_y: false
 
-# Reines 4-Draht-SPI (write-only, MISO am LCD ist NC) fuer das Display.
+# SPI nur zum Display (write-only)
 spi:
   clk_pin: GPIO40
   mosi_pin: GPIO45
@@ -203,9 +228,9 @@ display:
     cs_pin: GPIO42
     dc_pin: GPIO41
     reset_pin: GPIO39
-    # rotation NICHT hier setzen -- bei Verwendung von LVGL ist die Rotation in der
-    # lvgl:-Sektion zu konfigurieren (siehe dort), sonst inkompatibel/ignoriert.
-    color_order: rgb
+    # rotation nicht hier, sondern in lvgl: setzen
+    # bgr: mit rgb erschien Gelb als Cyan (Rot/Blau vertauscht)
+    color_order: bgr
     invert_colors: true
 
 output:
@@ -214,14 +239,43 @@ output:
     pin: GPIO5
     frequency: 2000Hz
 
-# Anders als beim 7"-Board (dort nur Ein/Aus ueber CH422G) ist das Backlight hier an einem
-# regulaeren GPIO und damit per PWM dimmbar -- monochromatic statt binary.
+# Backlight per PWM dimmbar; gespeicherte Helligkeit setzt on_boot, Änderungen (Slider, HA, MQTT) laufen über on_state
 light:
   - platform: monochromatic
     output: lcdbacklight_output
     id: lcdbacklight
     name: "LCD Backlight"
     restore_mode: ALWAYS_ON
+    default_transition_length: 0s
+    gamma_correct: 1.0
+    on_state:
+      - if:
+          condition:
+            lambda: "return id(ui_ready) && !id(brightness_slider_driven);"
+          then:
+            - lvgl.slider.update:
+                id: brightness_slider
+                value: !lambda "return id(lcdbacklight).remote_values.get_brightness() * 100.0f;"
+      - script.execute: brightness_changed_script
+
+# PWR-Taste (Key1, GPIO6, externer Pull-up, gedrückt = LOW): beendet einen klingelnden oder schlummernden Alarm
+binary_sensor:
+  - platform: gpio
+    id: pwr_button
+    internal: true
+    pin:
+      number: GPIO6
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+    on_press:
+      - if:
+          condition:
+            or:
+              - script.is_running: alarm_ring_script
+              - script.is_running: alarm_snooze_script
+          then:
+            - script.execute: alarm_stop_script
 
 interval:
   - interval: 500ms
@@ -439,16 +493,18 @@ script:
     mode: restart
     then:
       - lvgl.page.show: alarm_page
+      - script.execute: alarm_sound_script
       - while:
           condition:
             script.is_running: alarm_ring_script
           then:
+            # Hintergrund blinkt gelb, "ALARM" dabei schwarz (weiß wäre auf Gelb kaum lesbar)
             - lvgl.widget.update:
                 id: alarm_bg
-                bg_color: 0xD32F2F
+                bg_color: 0xFFD600
             - lvgl.widget.update:
                 id: alarm_text_label
-                text_color: 0xFFFFFF
+                text_color: 0x000000
             - delay: 500ms
             - lvgl.widget.update:
                 id: alarm_bg
@@ -462,20 +518,179 @@ script:
     then:
       - script.stop: alarm_ring_script
       - script.stop: alarm_snooze_script
+      - script.stop: alarm_sound_script
+      - media_player.stop:
+          id: wecker_audio
+          announcement: true
       - lvgl.page.show: clock_page
 
   - id: alarm_snooze_script
     then:
       - script.stop: alarm_ring_script
+      - script.stop: alarm_sound_script
+      - media_player.stop:
+          id: wecker_audio
+          announcement: true
       - lvgl.page.show: clock_page
       - delay: 9min
       - script.execute: alarm_ring_script
 
-# ---------------------------------------------------------------------------
-# WECK-LOGIK: Weckzeit, Wochentage, Hauptschalter (persistent ueber Neustarts)
-# Wortwoertlich uebernommen aus dem Schwester-Projekt -- reine Wertespeicher-Logik,
-# unabhaengig von Display/Aufloesung. Siehe Kommentar am Dateianfang.
-# ---------------------------------------------------------------------------
+  # Weckton wiederholen, bis der Alarm endet: MP3/WAV aus dem PSRAM mit Pause dazwischen, sonst Piepton.
+  # Endet die Datei schon nach < 1,5 s (nicht abspielbar), wird für diesen Alarm auf den Piepton umgeschaltet.
+  - id: alarm_sound_script
+    mode: restart
+    then:
+      - lambda: "id(alarm_mp3_failed) = false;"
+      - while:
+          condition:
+            script.is_running: alarm_ring_script
+          then:
+            - if:
+                condition:
+                  not:
+                    media_player.is_announcing: wecker_audio
+                then:
+                  - if:
+                      condition:
+                        lambda: "return id(weckton_file).data != nullptr && !id(alarm_mp3_failed);"
+                      then:
+                        - lambda: |-
+                            id(wecker_audio)->play_file(&id(weckton_file), true, false);
+                            id(alarm_sound_started) = millis();
+                        - delay: 500ms
+                        - wait_until:
+                            condition:
+                              not:
+                                media_player.is_announcing: wecker_audio
+                        - lambda: |-
+                            if (millis() - id(alarm_sound_started) < 1500)
+                              id(alarm_mp3_failed) = true;
+                        - if:
+                            condition:
+                              lambda: "return !id(alarm_mp3_failed);"
+                            then:
+                              # Pause zwischen den MP3-Wiederholungen
+                              - delay: 3s
+                      else:
+                        - media_player.speaker.play_on_device_media_file:
+                            media_file: beep_sound
+                            announcement: true
+            - delay: 300ms
+
+  # Lautstärke vom Slider erst übernehmen, wenn er 0,4 s ruht (der Media Player speichert jede Änderung
+  # im Flash), dann zur Kontrolle einmal den Piepton spielen – außer während eines Alarms
+  - id: volume_apply_script
+    mode: restart
+    then:
+      - delay: 400ms
+      - media_player.volume_set:
+          id: wecker_audio
+          volume: !lambda "return id(volume_pending);"
+      - if:
+          condition:
+            not:
+              script.is_running: alarm_ring_script
+          then:
+            - media_player.speaker.play_on_device_media_file:
+                media_file: beep_sound
+                announcement: true
+
+  # Lädt die in HA gewählte MP3- oder WAV-Datei (weckton_url) in den PSRAM; "beep" oder leer = Piepton
+  - id: weckton_download_script
+    mode: restart
+    then:
+      # nie den Puffer austauschen, während er abgespielt wird
+      - wait_until:
+          condition:
+            not:
+              script.is_running: alarm_ring_script
+      - media_player.stop:
+          id: wecker_audio
+          announcement: true
+      - wait_until:
+          condition:
+            not:
+              media_player.is_announcing: wecker_audio
+          timeout: 5s
+      - lambda: |-
+          RAMAllocator<uint8_t> allocator(RAMAllocator<uint8_t>::ALLOC_EXTERNAL);
+          auto &file = id(weckton_file);
+          if (file.data != nullptr) {
+            allocator.deallocate((uint8_t *) file.data, file.length);
+            file.data = nullptr;
+            file.length = 0;
+          }
+          const std::string url = id(weckton_url);
+          if (url.rfind("http", 0) != 0) {
+            id(weckton_status) = "Piepton";
+            return;
+          }
+          auto container = id(http_client)->get(url);
+          if (container == nullptr) {
+            id(weckton_status) = "Fehler: keine Verbindung";
+            return;
+          }
+          if (!http_request::is_success(container->status_code)) {
+            id(weckton_status) = "Fehler: HTTP " + std::to_string(container->status_code);
+            container->end();
+            return;
+          }
+          size_t len = container->content_length;
+          if (len == 0 || len > 3 * 1024 * 1024) {
+            id(weckton_status) = len == 0 ? "Fehler: Dateigröße unbekannt" : "Fehler: Datei größer als 3 MB";
+            container->end();
+            return;
+          }
+          uint8_t *buf = allocator.allocate(len);
+          if (buf == nullptr) {
+            id(weckton_status) = "Fehler: zu wenig PSRAM";
+            container->end();
+            return;
+          }
+          auto result = http_request::http_read_fully(container.get(), buf, len, 4096, id(http_client)->get_timeout());
+          size_t received = container->get_bytes_read();
+          container->end();
+          if (result.status != http_request::HttpReadStatus::OK || received != len) {
+            allocator.deallocate(buf, len);
+            id(weckton_status) = "Fehler: Download abgebrochen";
+            return;
+          }
+          // Format an der Dateiendung erkennen: .wav -> WAV, sonst MP3
+          std::string ext = url.size() >= 4 ? url.substr(url.size() - 4) : "";
+          std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+          bool is_wav = ext == ".wav";
+          file.data = buf;
+          file.length = len;
+          file.file_type = is_wav ? audio::AudioFileType::WAV : audio::AudioFileType::MP3;
+          id(weckton_status) = std::string(is_wav ? "WAV" : "MP3") + " geladen (" + std::to_string(len / 1024) + " KB)";
+      - mqtt.publish:
+          topic: smart-wecker-lcd28/weckton/status
+          retain: true
+          payload: !lambda "return id(weckton_status);"
+
+  # Helligkeit speichern und per MQTT melden, erst wenn sie sich 0,5 s nicht mehr ändert
+  - id: brightness_changed_script
+    mode: restart
+    then:
+      - delay: 500ms
+      - if:
+          condition:
+            lambda: "return id(ui_ready);"
+          then:
+            - globals.set:
+                id: backlight_brightness
+                value: !lambda "return (int) lroundf(id(lcdbacklight).remote_values.get_brightness() * 100.0f);"
+      - script.execute: publish_brightness_script
+
+  - id: publish_brightness_script
+    then:
+      - mqtt.publish:
+          topic: smart-wecker-lcd28/helligkeit
+          retain: true
+          payload: !lambda |-
+            return std::to_string((int) lroundf(id(lcdbacklight).remote_values.get_brightness() * 100.0f));
+
+# --- Weck-Logik: Weckzeit, Wochentage, Hauptschalter (persistent) ---
 
 globals:
   - id: minute_tens
@@ -502,6 +717,40 @@ globals:
     type: bool
     restore_value: false
     initial_value: "false"
+  # Bildschirmhelligkeit in %, übersteht Neustarts
+  - id: backlight_brightness
+    type: int
+    restore_value: true
+    initial_value: "100"
+  - id: brightness_slider_driven
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  # Weckton: zuletzt empfangene Auswahl, Status für HA und die in den PSRAM geladene MP3
+  - id: weckton_url
+    type: std::string
+    restore_value: false
+    initial_value: '""'
+  - id: weckton_status
+    type: std::string
+    restore_value: false
+    initial_value: '"Piepton"'
+  - id: weckton_file
+    type: audio::AudioFile
+    restore_value: false
+    initial_value: "{nullptr, 0, audio::AudioFileType::NONE}"
+  - id: alarm_sound_started
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: alarm_mp3_failed
+    type: bool
+    restore_value: false
+    initial_value: "false"
+  - id: volume_pending
+    type: float
+    restore_value: false
+    initial_value: "1.0"
 
 number:
   - platform: template
@@ -780,16 +1029,10 @@ switch:
                   state:
                     checked: false
 
-# ---------------------------------------------------------------------------
-# LVGL – Uhrzeit, Einstellungen, Alarm mit grosser Touchflaeche
-# NEUES Layout fuer 320x240 (Querformat per rotation: 90 in der lvgl:-Sektion unten).
-# Alle Koordinaten sind ein ERSTER ENTWURF (kein Emulator/Geraet zum Testen verfuegbar) --
-# analog zum bisherigen Projektvorgehen bitte am echten Geraet feinjustieren, falls Text
-# abgeschnitten wird oder Touchflaechen sich ueberlappen.
-# ---------------------------------------------------------------------------
+# --- LVGL: Uhrzeit-, Einstellungs- und Alarm-Seite (320x240) ---
 
 font:
-  # Kleinere Groessen als beim 7"-Board (dort 800x480) -- angepasst an 320x240.
+  # Schriftgrößen für 320x240
   - file: "gfonts://Roboto"
     id: font_huge
     size: 44
@@ -832,15 +1075,21 @@ font:
     glyphsets:
       - GF_Latin_Core
     ignore_missing_glyphs: true
+  # nur die Symbole für die Slider-Beschriftung (Material Design Icons "weather-sunny", "volume-high")
+  - file: "https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/master/fonts/materialdesignicons-webfont.ttf"
+    id: font_icons
+    size: 20
+    bpp: 4
+    glyphs:
+      - "\U000F0599"
+      - "\U000F057E"
 
 lvgl:
   displays:
     - waveshare_display
   touchscreens:
     - waveshare_touch
-  # rotation gehoert hier hin, NICHT in die display:-Sektion -- rotation dort ist mit LVGL
-  # nicht kompatibel (LVGL braucht die Drehung selbst, u.a. fuer die Touch-Koordinaten-
-  # Zuordnung). Falls das Bild auf dem Kopf steht: 90 -> 270 testen.
+  # Rotation hier statt in display: (LVGL dreht auch die Touch-Koordinaten)
   rotation: 90
   pages:
     - id: clock_page
@@ -879,8 +1128,7 @@ lvgl:
             text_font: font_clock_date
             text_color: 0xAAAAAA
             text: ""
-        # Blinkt an derselben Stelle wie das Datum, solange NTP noch nicht
-        # synchronisiert ist (Blink-Logik siehe interval: oben).
+        # blinkt anstelle des Datums, bis die Zeit synchronisiert ist
         - label:
             id: sync_status_label
             align: TOP_MID
@@ -932,6 +1180,12 @@ lvgl:
                     id: roller_minute_ones
                     selected_index: !lambda "return id(minute_ones);"
                 - script.execute: live_sync_switches_script
+                - lvgl.slider.update:
+                    id: brightness_slider
+                    value: !lambda "return id(lcdbacklight).remote_values.get_brightness() * 100.0f;"
+                - lvgl.slider.update:
+                    id: volume_slider
+                    value: !lambda "return id(wecker_audio)->volume * 100.0f;"
                 - lvgl.page.show: settings_page
 
     - id: settings_page
@@ -964,13 +1218,12 @@ lvgl:
                 - script.execute: clock_update_script
                 - lvgl.page.show: clock_page
 
-        # "OK"-Taste -- quittiert die Einstellung mit einem kurzen Aufblitzen der
-        # eingestellten Weckzeit, dann zurueck zur Uhrzeit-Seite.
+        # OK-Taste rechts mittig: zeigt kurz die Weckzeit, dann zurück zur Uhr
         - button:
-            align: TOP_RIGHT
+            align: RIGHT_MID
             x: -6
-            y: 2
-            width: 64
+            y: 0
+            width: 52
             height: 28
             bg_color: 0x2E7D32
             radius: 8
@@ -1003,32 +1256,33 @@ lvgl:
                 - script.execute: clock_update_script
                 - lvgl.page.show: clock_page
 
-        # Bestaetigungs-Anzeige fuer die OK-Taste -- standardmaessig unsichtbar, blitzt
-        # nur kurz auf und ueberlagert dabei kurzzeitig die Roller (kein eigener Platz
-        # auf diesem schmalen Bildschirm vorgesehen, siehe Layout-Kommentar am Dateianfang).
+        # kurz eingeblendete Bestätigung der OK-Taste direkt unter "Weckzeit" (standardmäßig unsichtbar)
         - label:
             id: ok_confirm_label
             align: TOP_MID
             x: 0
-            y: 70
+            y: 28
             text_font: font_large
             text_color: 0x4CAF50
             text: ""
             hidden: true
 
+        # An/Aus-Schalter oben rechts, darüber "Wecker aktiv"/"Wecker inaktiv" (zentriert über dem Schalter)
         - label:
             id: master_switch_label
-            align: TOP_LEFT
-            x: 10
-            y: 38
+            align: TOP_RIGHT
+            x: -2
+            y: 4
+            width: 110
+            text_align: CENTER
             text_font: font_small
             text_color: 0x4CAF50
             text: "Wecker aktiv"
         - switch:
             id: master_switch_widget
             align: TOP_RIGHT
-            x: -10
-            y: 34
+            x: -34
+            y: 24
             width: 46
             height: 24
             on_value:
@@ -1042,10 +1296,90 @@ lvgl:
                       - switch.turn_off: alarm_master_switch
                 - script.execute: update_master_switch_label_script
 
+        # Bildschirmhelligkeit: Sonnensymbol über dem vertikalen Slider links neben dem Stunden-Roller
+        - label:
+            align: TOP_LEFT
+            x: 10
+            y: 54
+            width: 30
+            text_align: CENTER
+            text_font: font_icons
+            text_color: 0xFFC107
+            text: "\U000F0599"
+        - slider:
+            id: brightness_slider
+            align: TOP_LEFT
+            x: 18
+            y: 80
+            width: 14
+            height: 76
+            min_value: 5
+            max_value: 100
+            value: 100
+            bg_color: 0x424242
+            indicator:
+              bg_color: 0xFFC107
+            knob:
+              bg_color: 0xFFFFFF
+            # nur echte Bedienung (lvgl.slider.update löst on_value ebenfalls aus)
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return lv_event_get_code(event) == LV_EVENT_VALUE_CHANGED;"
+                    then:
+                      - globals.set:
+                          id: brightness_slider_driven
+                          value: "true"
+                      - light.turn_on:
+                          id: lcdbacklight
+                          brightness: !lambda "return x / 100.0f;"
+                      - globals.set:
+                          id: brightness_slider_driven
+                          value: "false"
+
+        # Lautstärke: Lautsprechersymbol über dem vertikalen Slider rechts neben den Minuten-Rollern
+        - label:
+            align: TOP_LEFT
+            x: 230
+            y: 54
+            width: 30
+            text_align: CENTER
+            text_font: font_icons
+            text_color: 0x4FC3F7
+            text: "\U000F057E"
+        - slider:
+            id: volume_slider
+            align: TOP_LEFT
+            x: 238
+            y: 80
+            width: 14
+            height: 76
+            min_value: 0
+            max_value: 100
+            value: 100
+            bg_color: 0x424242
+            indicator:
+              bg_color: 0x4FC3F7
+            knob:
+              bg_color: 0xFFFFFF
+            # nur echte Bedienung: lvgl.slider.update löst on_value ebenfalls aus (UPDATE_EVENT), das gäbe
+            # sonst eine Endlosschleife über on_volume (Piepton + Flash-Schreiben alle 0,4 s)
+            on_value:
+              then:
+                - if:
+                    condition:
+                      lambda: "return lv_event_get_code(event) == LV_EVENT_VALUE_CHANGED;"
+                    then:
+                      - globals.set:
+                          id: volume_pending
+                          value: !lambda "return x / 100.0f;"
+                      - script.execute: volume_apply_script
+
         - roller:
             id: roller_hour
             align: TOP_MID
-            x: -70
+            x: -80
             y: 66
             width: 66
             height: 90
@@ -1096,7 +1430,7 @@ lvgl:
 
         - label:
             align: TOP_MID
-            x: -18
+            x: -28
             y: 98
             text_font: font_large
             text_color: 0xFFFFFF
@@ -1105,7 +1439,7 @@ lvgl:
         - roller:
             id: roller_minute_tens
             align: TOP_MID
-            x: 8
+            x: -2
             y: 66
             width: 42
             height: 90
@@ -1142,7 +1476,7 @@ lvgl:
         - roller:
             id: roller_minute_ones
             align: TOP_MID
-            x: 54
+            x: 44
             y: 66
             width: 42
             height: 90
@@ -1183,20 +1517,28 @@ lvgl:
         - label:
             align: TOP_MID
             x: 0
-            y: 160
+            y: 164
             text_font: font_small
             text_color: 0xFFFFFF
             text: "Wochentage"
 
-        # 7 Checkboxen in EINER Reihe (anders als beim 7"-Board dort teils in einer breiten
-        # Reihe ueber 540px) -- bei 320px Breite eng, aber machbar. Indicator ist
-        # standardmaessig GRAU (nicht angehakt) und wird GRUEN, sobald angehakt.
+        # Wochentage: Kürzel jeweils über der Checkbox, feste Spalten im 44-px-Raster (grau = aus, grün = an)
+        - label:
+            align: TOP_MID
+            x: -132
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Mo"
         - checkbox:
             id: checkbox_mon
             align: TOP_MID
-            x: -120
-            y: 182
-            text: "Mo"
+            x: -132
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1212,12 +1554,22 @@ lvgl:
                       - switch.turn_on: alarm_mon
                     else:
                       - switch.turn_off: alarm_mon
+        - label:
+            align: TOP_MID
+            x: -88
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Di"
         - checkbox:
             id: checkbox_tue
             align: TOP_MID
-            x: -80
-            y: 182
-            text: "Di"
+            x: -88
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1233,12 +1585,22 @@ lvgl:
                       - switch.turn_on: alarm_tue
                     else:
                       - switch.turn_off: alarm_tue
+        - label:
+            align: TOP_MID
+            x: -44
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Mi"
         - checkbox:
             id: checkbox_wed
             align: TOP_MID
-            x: -40
-            y: 182
-            text: "Mi"
+            x: -44
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1254,12 +1616,22 @@ lvgl:
                       - switch.turn_on: alarm_wed
                     else:
                       - switch.turn_off: alarm_wed
+        - label:
+            align: TOP_MID
+            x: 0
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Do"
         - checkbox:
             id: checkbox_thu
             align: TOP_MID
             x: 0
-            y: 182
-            text: "Do"
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1275,12 +1647,22 @@ lvgl:
                       - switch.turn_on: alarm_thu
                     else:
                       - switch.turn_off: alarm_thu
+        - label:
+            align: TOP_MID
+            x: 44
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Fr"
         - checkbox:
             id: checkbox_fri
             align: TOP_MID
-            x: 40
-            y: 182
-            text: "Fr"
+            x: 44
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1296,12 +1678,22 @@ lvgl:
                       - switch.turn_on: alarm_fri
                     else:
                       - switch.turn_off: alarm_fri
+        - label:
+            align: TOP_MID
+            x: 88
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "Sa"
         - checkbox:
             id: checkbox_sat
             align: TOP_MID
-            x: 80
-            y: 182
-            text: "Sa"
+            x: 88
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1317,12 +1709,22 @@ lvgl:
                       - switch.turn_on: alarm_sat
                     else:
                       - switch.turn_off: alarm_sat
+        - label:
+            align: TOP_MID
+            x: 132
+            y: 186
+            width: 40
+            text_align: CENTER
+            text_font: font_small
+            text_color: 0xFFFFFF
+            text: "So"
         - checkbox:
             id: checkbox_sun
             align: TOP_MID
-            x: 120
-            y: 182
-            text: "So"
+            x: 132
+            y: 206
+            text: ""
+            pad_column: 0
             text_color: 0xFFFFFF
             text_font: font_small
             indicator:
@@ -1339,9 +1741,7 @@ lvgl:
                     else:
                       - switch.turn_off: alarm_sun
 
-    # Alarm-Seite: zwei GROSSE, nebeneinander liegende Touchflaechen (130x140 statt
-    # 260x260 beim 7"-Board -- bei 320px Breite ist nebeneinander trotzdem gut machbar,
-    # anders als bei einem 240px-Hochformat-Layout, das hier bewusst NICHT gewaehlt wurde).
+    # Alarm-Seite mit zwei großen Touchflächen (Snooze / Stopp)
     - id: alarm_page
       bg_color: 0x330000
       widgets:

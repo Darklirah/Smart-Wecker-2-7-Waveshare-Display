@@ -1,0 +1,287 @@
+# Smart-Wecker LCD-2.8 -- REINE TOUCH-DIAGNOSE (touch-test-01.yaml, 16.09.2026)
+#
+# ZWECK: Der Touchscreen reagiert in der vollen Wecker-Config (smart-wecker-lcd28.yaml)
+# nicht, obwohl das Setup laut Log durchlaeuft ("Touch Polling Stopped" -- das ist eine
+# reine Info-Meldung, kein Fehler, sie erscheint erst NACHDEM der Interrupt-Pin erfolgreich
+# angehaengt wurde, also nachdem continue_setup_() komplett durchgelaufen ist). Diese Datei
+# entfernt die GESAMTE Wecker-Logik (kein MQTT, keine Switches, keine Rollers, kein Alarm)
+# und behaelt NUR die Hardware-Sektion (i2c/touchscreen/spi/display/output/light) 1:1 aus
+# smart-wecker-lcd28.yaml bei -- identischer Code, identische Pins/Adresse/Patch. Wenn der
+# Touch hier auch nicht reagiert, liegt es zweifelsfrei an der Hardware-Konfiguration
+# (Pins/Adresse/Register), nicht an der komplexen Wecker-Anwendungslogik.
+#
+# ZWEI UNABHAENGIGE DIAGNOSE-EBENEN in dieser Datei:
+#   1. binary_sensor: platform: cst328 ("Touch erkannt") -- meldet JEDEN Touch irgendwo auf
+#      dem Screen, komplett UNABHAENGIG von LVGL-Koordinaten/Rotation/Hit-Testing. Reagiert
+#      dieser NICHT (kein Log-Eintrag beim Antippen, egal wo): das Problem liegt beim
+#      I2C/Touch-Chip selbst (Pins, Adresse, Register, Interrupt-Verkabelung).
+#   2. Die 4 sichtbaren Zahlen-Tasten (LVGL) -- reagieren NUR, wenn zusaetzlich auch die
+#      LVGL-Koordinaten-Zuordnung (Rotation/Touch-Transform) stimmt. Reagiert (1) aber
+#      NICHT (2): das Problem liegt an der lvgl:-Rotation oder am touchscreen:-transform:
+#      (swap_xy/mirror_x/mirror_y), nicht am Touch-Chip selbst.
+#
+# Ablage-Konvention: Test-Versions/touch-test-<NN>.yaml, aufsteigend nummeriert, analog zur
+# Entwuerfe/Entwurf-Konvention der Schwester-Projekte. Diese Datei NICHT committen, solange
+# sie nicht gebraucht wird -- rein lokales Diagnose-Werkzeug.
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [cst328]
+
+esphome:
+  name: touch-test-lcd28
+  friendly_name: Touch-Test-LCD-2.8
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    advanced:
+      loop_task_stack_size: 24576
+
+psram:
+  mode: octal
+
+logger:
+
+ota:
+  - platform: esphome
+    password: !secret OTA_Secret
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  ap:
+    ssid: "Touch-Test-LCD-2.8 Fallback"
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+# ---------------------------------------------------------------------------
+# DISPLAY, TOUCH, BACKLIGHT -- 1:1 identisch zu smart-wecker-lcd28.yaml (siehe dort und
+# Docs/hardware-specs.md / Docs/ESPHome-Lessons-Learned.md fuer die volle Herleitung jeder
+# einzelnen Einstellung hier).
+# ---------------------------------------------------------------------------
+
+i2c:
+  id: bus_touch
+  sda: GPIO1
+  scl: GPIO3
+  scan: true
+
+touchscreen:
+  platform: cst328
+  id: waveshare_touch
+  i2c_id: bus_touch
+  display: waveshare_display
+  interrupt_pin: GPIO4
+  reset_pin: GPIO2
+  address: 0x58
+  transform:
+    swap_xy: false
+    mirror_x: false
+    mirror_y: false
+
+# Diagnose-Ebene 1: feuert bei JEDEM Touch, unabhaengig von LVGL/Koordinaten/Rotation.
+binary_sensor:
+  - platform: cst328
+    name: "Touch erkannt"
+    id: touch_detected
+    on_press:
+      then:
+        - logger.log: "[touch-test] RAW: Touch erkannt (binary_sensor, unabhaengig von LVGL)"
+    on_release:
+      then:
+        - logger.log: "[touch-test] RAW: Touch losgelassen (binary_sensor)"
+
+spi:
+  clk_pin: GPIO40
+  mosi_pin: GPIO45
+
+display:
+  - platform: mipi_spi
+    model: ST7789V
+    id: waveshare_display
+    cs_pin: GPIO42
+    dc_pin: GPIO41
+    reset_pin: GPIO39
+    color_order: rgb
+    invert_colors: true
+
+output:
+  - platform: ledc
+    id: lcdbacklight_output
+    pin: GPIO5
+    frequency: 2000Hz
+
+light:
+  - platform: monochromatic
+    output: lcdbacklight_output
+    id: lcdbacklight
+    name: "LCD Backlight"
+    restore_mode: ALWAYS_ON
+
+# ---------------------------------------------------------------------------
+# Diagnose-Ebene 2: 4 grosse Zahlen-Tasten in den Ecken (1=oben links, 2=oben rechts,
+# 3=unten rechts, 4=unten links). Bildschirm blinkt rot, SOLANGE eine Taste gedrueckt
+# gehalten wird (on_press startet das Blinken, on_release stoppt es sofort und faerbt
+# den Hintergrund zurueck auf Schwarz) -- exakt das gleiche "while: script.is_running:
+# + script.stop:"-Blink-Muster wie beim Original-Wecker-Alarm (alarm_ring_script /
+# alarm_stop_script in smart-wecker-lcd28.yaml), hier aber an Press/Release statt an
+# eine Zeitschaltuhr gekoppelt.
+# ---------------------------------------------------------------------------
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_number
+    size: 40
+
+script:
+  - id: blink_red_script
+    mode: restart
+    then:
+      - while:
+          condition:
+            script.is_running: blink_red_script
+          then:
+            - lvgl.widget.update:
+                id: test_bg
+                bg_color: 0xFF0000
+            - delay: 200ms
+            - lvgl.widget.update:
+                id: test_bg
+                bg_color: 0x000000
+            - delay: 200ms
+
+lvgl:
+  displays:
+    - waveshare_display
+  touchscreens:
+    - waveshare_touch
+  rotation: 90
+  pages:
+    - id: test_page
+      bg_color: 0x000000
+      widgets:
+        - obj:
+            id: test_bg
+            width: 100%
+            height: 100%
+            align: CENTER
+            bg_color: 0x000000
+            border_width: 0
+            radius: 0
+
+        - button:
+            id: btn_1
+            align: TOP_LEFT
+            x: 10
+            y: 10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "1"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 1 (oben links) gedrueckt"
+                - script.execute: blink_red_script
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 1 (oben links) losgelassen"
+                - script.stop: blink_red_script
+                - lvgl.widget.update:
+                    id: test_bg
+                    bg_color: 0x000000
+
+        - button:
+            id: btn_2
+            align: TOP_RIGHT
+            x: -10
+            y: 10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "2"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 2 (oben rechts) gedrueckt"
+                - script.execute: blink_red_script
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 2 (oben rechts) losgelassen"
+                - script.stop: blink_red_script
+                - lvgl.widget.update:
+                    id: test_bg
+                    bg_color: 0x000000
+
+        - button:
+            id: btn_3
+            align: BOTTOM_RIGHT
+            x: -10
+            y: -10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "3"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 3 (unten rechts) gedrueckt"
+                - script.execute: blink_red_script
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 3 (unten rechts) losgelassen"
+                - script.stop: blink_red_script
+                - lvgl.widget.update:
+                    id: test_bg
+                    bg_color: 0x000000
+
+        - button:
+            id: btn_4
+            align: BOTTOM_LEFT
+            x: 10
+            y: -10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "4"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 4 (unten links) gedrueckt"
+                - script.execute: blink_red_script
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 4 (unten links) losgelassen"
+                - script.stop: blink_red_script
+                - lvgl.widget.update:
+                    id: test_bg
+                    bg_color: 0x000000

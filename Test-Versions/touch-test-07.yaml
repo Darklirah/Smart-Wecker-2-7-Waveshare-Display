@@ -1,0 +1,290 @@
+# Smart-Wecker LCD-2.8 -- REINE TOUCH-DIAGNOSE (touch-test-07.yaml, 16.09.2026)
+#
+# AUSGANGSLAGE (aus touch-test-06.yaml-Log, RAWBUF-Hexdumps bei wiederholtem Antippen
+# derselben Ecke "1"): die 27 rohen Bytes sehen wie erkennbarer ARM-THUMB-MASCHINENCODE
+# aus -- wiederkehrende Bytepaare wie "70 47" (BX LR), "10 B5" (PUSH {r4,lr}), "48/49 xx"
+# (LDR-Befehle). Das ist kein Touch-Koordinatenformat, sondern sieht nach einem
+# Speicherausschnitt der INTERNEN FIRMWARE/RAM des Touch-Chips aus (viele Touch-Controller
+# haben einen eingebauten ARM-Kern fuer Debug-Zugriffe). Starke Vermutung: der Chip haengt
+# beim Lesen noch/wieder im "Debug-Info-Modus" (in dem 0xD000 auf internen
+# Firmware-Speicher gemappt sein kann), obwohl continue_setup_() beim Setup einmalig in
+# den "Normal-Modus" zurueckschaltet.
+#
+# AENDERUNG GEGENUEBER touch-test-06.yaml: NUR EINE Zeile ergaenzt (keine Zeile entfernt) --
+# der Normal-Modus-Befehl (Register 0xD109, Null-Byte-Schreibzugriff, identisch zu dem,
+# was continue_setup_() beim Setup einmalig sendet) wird jetzt zusaetzlich vor JEDEM
+# einzelnen Touch-Lesevorgang erneut gesendet. Testet, ob der Modus zwischen den
+# Beruehrungen zurueckspringt.
+#
+# WICHTIG: bitte wieder NUR EINE Ecke (z.B. "1", oben links) mehrfach antippen und die
+# "RAWBUF"-Zeilen schicken.
+#   - Sehen die Bytes jetzt PLAUSIBEL aus (z.B. fuer dieselbe Stelle aehnliche kleine
+#     Zahlen statt code-artiger Muster): Modus-Theorie bestaetigt, weiter mit der
+#     Koordinaten-Berechnung.
+#   - Bytes sehen weiterhin code-artig/zufaellig aus: Modus-Theorie widerlegt, andere
+#     Ursache noetig.
+#
+# Ablage-Konvention: Test-Versions/touch-test-<NN>.yaml, aufsteigend nummeriert.
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [cst328]
+
+esphome:
+  name: touch-test-lcd28
+  friendly_name: Touch-Test-LCD-2.8
+
+esp32:
+  variant: esp32s3
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    advanced:
+      loop_task_stack_size: 24576
+
+psram:
+  mode: octal
+
+logger:
+
+ota:
+  - platform: esphome
+    password: !secret OTA_Secret
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  ap:
+    ssid: "Touch-Test-LCD-2.8 Fallback"
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+# ---------------------------------------------------------------------------
+# DISPLAY, TOUCH, BACKLIGHT -- 1:1 identisch zu smart-wecker-lcd28.yaml (siehe dort und
+# Docs/hardware-specs.md / Docs/ESPHome-Lessons-Learned.md fuer die volle Herleitung jeder
+# einzelnen Einstellung hier).
+# ---------------------------------------------------------------------------
+
+i2c:
+  id: bus_touch
+  sda: GPIO1
+  scl: GPIO3
+  scan: true
+
+touchscreen:
+  platform: cst328
+  id: waveshare_touch
+  i2c_id: bus_touch
+  display: waveshare_display
+  interrupt_pin: GPIO4
+  reset_pin: GPIO2
+  address: 0x58
+  transform:
+    swap_xy: false
+    mirror_x: false
+    mirror_y: false
+  # Uebersteuert die (hier offenbar kaputte) automatische Chip-Aufloesungs-Erkennung.
+  # Erster Schaetzwert: voller 12-Bit-Rohwertbereich, siehe Kommentar am Dateianfang.
+  calibration:
+    x_min: 0
+    x_max: 4095
+    y_min: 0
+    y_max: 4095
+  # Feuert bei JEDEM Touch, unabhaengig davon ob ein LVGL-Widget getroffen wird. x/y sind
+  # die (bereits transformierten) Koordinaten im Anzeige-Koordinatensystem, x_raw/y_raw die
+  # unveraenderten Rohwerte direkt vom Touch-Chip -- beides zusammen reicht, um daraus die
+  # richtige transform:-Einstellung zu berechnen.
+  on_touch:
+    then:
+      - lambda: |-
+          ESP_LOGI("touch-test", "on_touch: x=%d y=%d  (x_raw=%d y_raw=%d)",
+              touch.x, touch.y, touch.x_raw, touch.y_raw);
+
+# Diagnose-Ebene 1: feuert bei JEDEM Touch, unabhaengig von LVGL/Koordinaten/Rotation.
+binary_sensor:
+  - platform: cst328
+    name: "Touch erkannt"
+    id: touch_detected
+    on_press:
+      then:
+        - logger.log: "[touch-test] RAW: Touch erkannt (binary_sensor, unabhaengig von LVGL)"
+    on_release:
+      then:
+        - logger.log: "[touch-test] RAW: Touch losgelassen (binary_sensor)"
+
+spi:
+  clk_pin: GPIO40
+  mosi_pin: GPIO45
+
+display:
+  - platform: mipi_spi
+    model: ST7789V
+    id: waveshare_display
+    cs_pin: GPIO42
+    dc_pin: GPIO41
+    reset_pin: GPIO39
+    color_order: rgb
+    invert_colors: true
+
+output:
+  - platform: ledc
+    id: lcdbacklight_output
+    pin: GPIO5
+    frequency: 2000Hz
+
+light:
+  - platform: monochromatic
+    output: lcdbacklight_output
+    id: lcdbacklight
+    name: "LCD Backlight"
+    restore_mode: ALWAYS_ON
+
+# ---------------------------------------------------------------------------
+# Diagnose-Ebene 2: 4 grosse Zahlen-Tasten in den Ecken (1=oben links, 2=oben rechts,
+# 3=unten rechts, 4=unten links). Beim Druecken erscheint die jeweilige Zahl GROSS in der
+# Bildschirmmitte (statt wie in touch-test-01.yaml ein rotes Blinken), solange die Taste
+# gehalten wird; beim Loslassen wird die Anzeige wieder geleert.
+# ---------------------------------------------------------------------------
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_number
+    size: 40
+  - file: "gfonts://Roboto"
+    id: font_center
+    size: 96
+
+lvgl:
+  displays:
+    - waveshare_display
+  touchscreens:
+    - waveshare_touch
+  rotation: 90
+  pages:
+    - id: test_page
+      bg_color: 0x000000
+      widgets:
+        - label:
+            id: center_label
+            align: CENTER
+            text_font: font_center
+            text_color: 0x4CAF50
+            text: ""
+
+        - button:
+            id: btn_1
+            align: TOP_LEFT
+            x: 10
+            y: 10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "1"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 1 (oben links) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "1"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 1 (oben links) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
+
+        - button:
+            id: btn_2
+            align: TOP_RIGHT
+            x: -10
+            y: 10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "2"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 2 (oben rechts) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "2"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 2 (oben rechts) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
+
+        - button:
+            id: btn_3
+            align: BOTTOM_RIGHT
+            x: -10
+            y: -10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "3"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 3 (unten rechts) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "3"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 3 (unten rechts) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
+
+        - button:
+            id: btn_4
+            align: BOTTOM_LEFT
+            x: 10
+            y: -10
+            width: 70
+            height: 70
+            bg_color: 0x424242
+            radius: 8
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "4"
+                  text_color: 0xFFFFFF
+                  text_font: font_number
+            on_press:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 4 (unten links) gedrueckt"
+                - lvgl.label.update:
+                    id: center_label
+                    text: "4"
+            on_release:
+              then:
+                - logger.log: "[touch-test] LVGL: Taste 4 (unten links) losgelassen"
+                - lvgl.label.update:
+                    id: center_label
+                    text: ""
