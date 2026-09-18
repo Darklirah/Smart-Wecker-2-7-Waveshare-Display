@@ -380,36 +380,24 @@ script:
           text: !lambda |-
             bool have_outside = id(outside_temp_mqtt).has_state();
             bool have_room = id(room_temp_mqtt).has_state();
-            bool hide_missing = id(temp_hide_switch).state;
-            char outside_part[24] = "";
-            char room_part[24] = "";
+            char outside_part[24];
+            char room_part[24];
             if (have_outside) {
               snprintf(outside_part, sizeof(outside_part), "Außen: %.1f°C", id(outside_temp_mqtt).state);
-            } else if (!hide_missing) {
+            } else {
               snprintf(outside_part, sizeof(outside_part), "Außen: n/v");
             }
             if (have_room) {
               snprintf(room_part, sizeof(room_part), "Zimmer: %.1f°C", id(room_temp_mqtt).state);
-            } else if (!hide_missing) {
+            } else {
               snprintf(room_part, sizeof(room_part), "Zimmer: n/v");
             }
             static char buf[64];
-            if (strlen(outside_part) == 0 && strlen(room_part) == 0) {
-              buf[0] = '\0';
-            } else if (strlen(outside_part) == 0) {
-              snprintf(buf, sizeof(buf), "%s", room_part);
-            } else if (strlen(room_part) == 0) {
-              snprintf(buf, sizeof(buf), "%s", outside_part);
-            } else {
-              snprintf(buf, sizeof(buf), "%s     %s", outside_part, room_part);
-            }
+            snprintf(buf, sizeof(buf), "%s     %s", outside_part, room_part);
             return buf;
       - if:
           condition:
-            lambda: |-
-              bool have_outside = id(outside_temp_mqtt).has_state();
-              bool have_room = id(room_temp_mqtt).has_state();
-              return (!have_outside && !have_room && id(temp_hide_switch).state);
+            lambda: "return !id(temp_display_switch).state;"
           then:
             - lvgl.widget.hide: outside_room_temp_label
           else:
@@ -813,11 +801,12 @@ datetime:
                   selected_index: !lambda "return id(minute_ones);"
 
 switch:
+  # An (Standard) = Temperaturzeile oben sichtbar (fehlender Wert: "n/v"), aus = ausgeblendet.
   - platform: template
-    name: "Wecker Temperaturzeile ausblenden falls leer"
-    id: temp_hide_switch
+    name: "Wecker Temperaturanzeige"
+    id: temp_display_switch
     optimistic: true
-    restore_mode: RESTORE_DEFAULT_OFF
+    restore_mode: RESTORE_DEFAULT_ON
     on_turn_on:
       then:
         - script.execute: update_temp_label_script

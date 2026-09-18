@@ -22,9 +22,10 @@ Anders als das Original weckt dieses Board auch **hörbar** über den Onboard-La
 gelb blinkender Hintergrund mit großem "ALARM"-Schriftzug, dazu ein Piepton oder eine in Home
 Assistant gewählte MP3, plus zwei große Touchflächen zum Stoppen bzw. 9 Minuten Schlummern.
 
-**Hinweis — Stand 17.09.2026:** `smart-wecker-lcd28.yaml` läuft auf dem Gerät. WLAN, MQTT,
+**Hinweis — Stand 18.09.2026:** `smart-wecker-lcd28.yaml` läuft auf dem Gerät. WLAN, MQTT,
 NTP, Display, Rotation und Touch (lokale Komponente `cst3530`) funktionieren; Layout und
-Farben (`color_order: bgr`) sind am Gerät bestätigt. Siehe
+Farben (`color_order: bgr`) sind am Gerät bestätigt, ebenso der Ein/Aus-Schalter für die
+Temperaturanzeige (18.09.2026). Siehe
 [Stand: Touch gelöst](#stand-touch-gelöst-17092026).
 
 ## Hardware
@@ -54,6 +55,10 @@ Identisch zum Schwester-Projekt, nur mit angepasstem Layout für 320×240:
   MQTT, Quelle frei aus HA wählbar), blinkendes "Synchronisiere Zeit" bis zur ersten
   erfolgreichen Zeitsynchronisation, NTP-Status-Punkt, Statuszeile unten
   ("Wecker: HH:MM - Wochentage")
+- **Temperaturanzeige ein/aus:** der Schalter "Wecker Temperaturanzeige"
+  (`switch.arbeitszimmer_smart_wecker_lcd_2_8_wecker_temperaturanzeige`, im Dashboard
+  unter "Weitere Einstellungen") blendet die Temperaturzeile komplett ein oder aus.
+  Standard ist "an"; fehlt dann ein Messwert, steht an seiner Stelle "n/v"
 - **Bildschirmhelligkeit:** vertikaler Slider links auf der Einstellungsseite (5–100 %,
   bleibt über Neustarts erhalten). In Home Assistant erscheint dazu per MQTT-Discovery die
   Entität "Bildschirmhelligkeit" (`number.smart_wecker_lcd_2_8_bildschirmhelligkeit`) am
@@ -177,7 +182,18 @@ Alarm-Hintergrund cyan statt gelb; Lautstärke-Slider und Weckton gab es noch ni
 | <img src="Bilder/20260917_170726.jpg" width="260"> | <img src="Bilder/20260917_170738.jpg" width="260"> | <img src="Bilder/20260917_170811.jpg" width="260"> |
 
 Videos vom Testbetrieb: [17:08](Bilder/20260917_170825.mp4), [17:13](Bilder/20260917_171300.mp4),
-[17:55](Bilder/20260917_175502.mp4).
+[17:55](Bilder/20260917_175502.mp4), [18:21](Bilder/20260917_182156.mp4) (nach Farbkorrektur und
+mit Audio).
+
+Das zugehörige Home-Assistant-Dashboard **Smart-Wecker-2**:
+
+| Hauptansicht "Wecker" | "Weitere Einstellungen" | Weckton-Auswahl |
+|---|---|---|
+| <img src="Bilder/Dashboard_01.jpg" width="260"> | <img src="Bilder/Dashboard_02.jpg" width="260"> | <img src="Bilder/Dashboard_03.jpg" width="260"> |
+
+Die Temperatur-Kachel heißt auf diesen Aufnahmen noch "Temperaturzeile ausblenden falls
+leer" — inzwischen ist es der Ein/Aus-Schalter "Temperaturanzeige" (siehe
+[Funktionsumfang](#funktionsumfang)).
 
 ## Dateien in diesem Projekt
 
@@ -187,7 +203,8 @@ Videos vom Testbetrieb: [17:08](Bilder/20260917_170825.mp4), [17:13](Bilder/2026
   `.gitignore` nicht im Repository
 - `sounds/wecker-beep.wav` — eingebetteter Piepton (3 kurze Töne, 2,7 kHz), wird beim
   Kompilieren in die Firmware übernommen
-- `Bilder/` — Fotos und Videos vom Testbetrieb, siehe [Bilder](#bilder)
+- `Bilder/` — Fotos und Videos vom Testbetrieb sowie Screenshots des HA-Dashboards,
+  siehe [Bilder](#bilder)
 - `Docs/Touch-Diagnose-Status.md` — Ursache und Lösung des Touch-Problems (CST3530),
   Messwerte aus `touch-test-10`, Übersicht aller Testrunden
 - `Docs/hardware-specs.md` — recherchierte Pinbelegung/Spezifikationen mit Quellen
